@@ -490,50 +490,15 @@ function is_remote_ssh() {
     esac
 }
 
-# Ensure that [tui] section in Codex config.toml contains:
-#   vim_mode_default = true
-#   vim_mode_initial_state = "insert"
-#   vim_mode_after_submit = "insert"
-# Usage: ensure_codex_vim [config_path]
-# If no argument given, defaults to ${CODEX_HOME}/config.toml
-function ensure_codex_vim() {
-    emulate -L zsh
-    local config="${1:-${CODEX_HOME}/config.toml}"
-    # Resolve symlinks before replacing the target with a sibling temporary file.
-    config="${config:A}"
-    [[ -e "$config" && ! -f "$config" ]] && return 1
-    local temporary
-    mkdir -p -- "${config:h}" || return 1
-    temporary=$(mktemp "${config}.tmp.XXXXXXXX") || return 1
-
-    # If file does not exist, create it with the desired config
-    if [[ ! -f "$config" ]]; then
-        cat > "$temporary" <<-'EOF'
-[tui]
-vim_mode_default = true
-vim_mode_initial_state = "insert"
-vim_mode_after_submit = "insert"
-EOF
-        if (( $? != 0 )) || ! mv -f -- "$temporary" "$config"; then
-            rm -f -- "$temporary"
-            return 1
-        fi
-        echo "[OK] Created $config with default vim settings"
-        return 0
-    fi
-
-    cp -p -- "$config" "$temporary" || { rm -f -- "$temporary"; return 1; }
+function _codex_toml_awk() {
+    local program="$1"
+    shift
     # Track strings and collections so their contents cannot look like tables.
-    awk '
+    awk "$@" '
     BEGIN {
         literal = sprintf("%c", 39)
         basic_multi = "\"\"\""
         literal_multi = literal literal literal
-        keys[1] = "vim_mode_default"
-        keys[2] = "vim_mode_initial_state"
-        keys[3] = "vim_mode_after_submit"
-        values[keys[1]] = "true"
-        values[keys[2]] = values[keys[3]] = "\"insert\""
     }
 
     function scan(line, i, c, triple) {
@@ -567,11 +532,6 @@ EOF
         return length(line) + 1
     }
 
-    function missing_keys(i) {
-        for (i = 1; i <= 3; i++)
-            if (!seen[keys[i]]) print keys[i] " = " values[keys[i]]
-    }
-
     function bare_name(name, delimiter) {
         sub(/^[ \t]*/, "", name)
         sub(/[ \t\r]*$/, "", name)
@@ -579,6 +539,55 @@ EOF
         if ((delimiter == "\"" || delimiter == literal) && substr(name, length(name), 1) == delimiter)
             name = substr(name, 2, length(name) - 2)
         return name
+    }
+    '"$program"
+}
+
+# Ensure that [tui] section in Codex config.toml contains:
+#   vim_mode_default = true
+#   vim_mode_initial_state = "insert"
+#   vim_mode_after_submit = "insert"
+# Usage: ensure_codex_vim [config_path]
+# If no argument given, defaults to ${CODEX_HOME}/config.toml
+function ensure_codex_vim() {
+    emulate -L zsh
+    local config="${1:-${CODEX_HOME}/config.toml}"
+    # Resolve symlinks before replacing the target with a sibling temporary file.
+    config="${config:A}"
+    [[ -e "$config" && ! -f "$config" ]] && return 1
+    local temporary
+    mkdir -p -- "${config:h}" || return 1
+    temporary=$(mktemp "${config}.tmp.XXXXXXXX") || return 1
+
+    # If file does not exist, create it with the desired config
+    if [[ ! -f "$config" ]]; then
+        cat > "$temporary" <<-'EOF'
+[tui]
+vim_mode_default = true
+vim_mode_initial_state = "insert"
+vim_mode_after_submit = "insert"
+EOF
+        if (( $? != 0 )) || ! mv -f -- "$temporary" "$config"; then
+            rm -f -- "$temporary"
+            return 1
+        fi
+        echo "[OK] Created $config with default vim settings"
+        return 0
+    fi
+
+    cp -p -- "$config" "$temporary" || { rm -f -- "$temporary"; return 1; }
+    _codex_toml_awk '
+    BEGIN {
+        keys[1] = "vim_mode_default"
+        keys[2] = "vim_mode_initial_state"
+        keys[3] = "vim_mode_after_submit"
+        values[keys[1]] = "true"
+        values[keys[2]] = values[keys[3]] = "\"insert\""
+    }
+
+    function missing_keys(i) {
+        for (i = 1; i <= 3; i++)
+            if (!seen[keys[i]]) print keys[i] " = " values[keys[i]]
     }
 
     {
@@ -619,7 +628,7 @@ EOF
             missing_keys()
         }
     }
-    ' "$config" > "$temporary"
+    ' < "$config" > "$temporary"
     if (( $? != 0 )) || ! mv -f -- "$temporary" "$config"; then
         rm -f -- "$temporary"
         return 1
@@ -637,42 +646,81 @@ function restore_stable_configuration() {
     git config --global push.default "current"
 }
 
-function acodex() {
+function _prepare_codex_profile() {
+    emulate -L zsh
+    local profile="$1"
     local codex_home="${CODEX_HOME:-$HOME/.codex}"
     local config="${codex_home}/config.toml"
-    local account_config="${codex_home}/account.config.toml"
+    local profile_config="${codex_home}/${profile}.config.toml"
+    local input="$config"
+    local provider_line edit="" temporary
 
     if [ ! -f "$config" ]; then
         echo "Error: config file not found: $config" >&2
         return 1
     fi
 
-    if [[ ! -e "$account_config" || "$config" -nt "$account_config" ]]; then
-        cp -f -- "$config" "$account_config" || return 1
-        sed -i 's/^model_provider[[:space:]]*=[[:space:]]*"custom"[[:space:]]*$/# model_provider = "custom"/' "$account_config" || return 1
+    if [[ -e "$profile_config" && ! "$config" -nt "$profile_config" ]]; then
+        input="$profile_config"
     fi
 
-    command codex --profile account "$@"
+    provider_line=$(_codex_toml_awk '
+    BEGIN {
+        custom = "^[ \t]*(\"custom\"|" literal "custom" literal ")[ \t\r]*(#.*)?$"
+    }
+    {
+        if (quote != "" || depth != 0) {
+            scan($0)
+            next
+        }
+        if (/^[ \t]*\[/) exit
+        assignment = $0
+        commented = sub(/^[ \t]*#[ \t]*/, "", assignment)
+        equals = index(assignment, "=")
+        if (equals && bare_name(substr(assignment, 1, equals - 1)) == "model_provider") {
+            is_custom = (substr(assignment, equals + 1) ~ custom)
+            if (!commented) {
+                candidate = (profile == "account" && is_custom ? NR : 0)
+                exit
+            }
+            if (profile == "token" && is_custom && !candidate) candidate = NR
+        }
+        scan($0)
+    }
+    END {
+        if (candidate) print candidate
+    }
+    ' -v profile="$profile" < "$input") || return 1
+
+    if [[ -n "$provider_line" ]]; then
+        if [[ "$profile" == token ]]; then
+            edit="${provider_line}"'s/^([[:blank:]]*)#[[:blank:]]*/\1/'
+        else
+            edit="${provider_line}"'s/^([[:blank:]]*)/\1# /'
+        fi
+    elif [[ "$input" == "$profile_config" ]]; then
+        return 0
+    fi
+
+    temporary=$(mktemp -- "${profile_config}.tmp.XXXXXXXX") || return 1
+    if ! sed -E -e "$edit" -- "$input" > "$temporary" ||
+        ! chmod --reference="$input" -- "$temporary" ||
+        ! mv -fT -- "$temporary" "$profile_config"; then
+        rm -f -- "$temporary"
+        return 1
+    fi
+}
+
+function acodex() {
+    _prepare_codex_profile account || return 1
+    command codex --profile account -c 'model_provider="openai"' "$@"
+}
+
+function tcodex() {
+    _prepare_codex_profile token || return 1
+    command codex --profile token "$@"
 }
 
 function dcodex() {
-    local codex_home="${CODEX_HOME:-$HOME/.codex}"
-    local config="${codex_home}/config.toml"
-    local deepseek_config="${codex_home}/deepseek.config.toml"
-
-    if [ ! -f "$config" ]; then
-        echo "Error: config file not found: $config" >&2
-        return 1
-    fi
-
-    if [[ ! -e "$deepseek_config" || "$config" -nt "$deepseek_config" ]]; then
-        if grep -Eq "^model[[:space:]]*=[[:space:]]*(\"\"\"|''')" "$config"; then
-            echo "Error: triple-quoted model is not supported: $config" >&2
-            return 1
-        fi
-        cp -f -- "$config" "$deepseek_config" || return 1
-        sed -E -i "s/^model[[:space:]]*=[[:space:]]*\"([^\"]*)\"([[:space:]]*(#.*)?)$/model = \"deepseek-flash\"\2/; s/^model[[:space:]]*=[[:space:]]*'([^']*)'([[:space:]]*(#.*)?)$/model = \"deepseek-flash\"\2/" "$deepseek_config" || return 1
-    fi
-
-    command codex --profile deepseek "$@"
+    tcodex -c 'model="deepseek-flash"' "$@"
 }
