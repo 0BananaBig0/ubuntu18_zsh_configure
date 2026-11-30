@@ -37,6 +37,10 @@ export GIT_EDITOR="gvim"
 export CODEX_HOME="${HOME}/.local/.codex_home/codex"
 export CLAUDE_CONFIG_DIR="${HOME}/.local/.codex_home/claude"
 alias install_codex="sh ${HOME}/.local/bin/install_codex.sh"
+export CODEX_HOME="${HOME}/.local/.codex_home/codex"
+export PI_HOME="${HOME}/.local/.codex_home/pi"
+export PI_CODING_AGENT_DIR="${PI_HOME}/agent"              # 叶子目录，值原样使用
+export PI_CODING_AGENT_SESSION_DIR="${PI_HOME}/sessions"   # 会话单独拆出，备份时可跳过
 export VISUAL="gvim -f"
 export EDITOR="gvim -f"
 

@@ -1,0 +1,215 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+FUNCTIONS = Path(__file__).resolve().parents[2] / "function/function.zsh"
+REMOTE = "git@gitee.com:banana33/skills.git"
+
+
+class UpdateCodexSkillsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / "codex home"
+        self.skills = self.home / "skills"
+        self.source = self.root / "source"
+        self.origin = self.root / "origin.git"
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", LC_ALL="C",
+                        GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                        GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+        self.git(self.root, "init", "-q", "-b", "main", str(self.source))
+        (self.source / "a-missing").write_text("from upstream\n")
+        (self.source / "nested").mkdir()
+        (self.source / "nested/skill").write_text("upstream skill\n")
+        (self.source / "same").write_text("shared\n")
+        (self.source / "pointer").symlink_to("same")
+        self.git(self.source, "add", ".")
+        self.git(self.source, "commit", "-qm", "upstream")
+        self.git(self.root, "clone", "-q", "--bare", str(self.source), str(self.origin))
+        self.git(self.root, "config", "--global", "url." + self.origin.as_uri() + ".insteadOf", REMOTE)
+
+    def git(self, directory, *args):
+        return subprocess.check_output(["git", *args], cwd=directory, env=self.env)
+
+    def invoke(self, function, *args, **env):
+        return subprocess.run(["zsh", "-f", "-c", 'source "$1"; shift; "$@"',
+                               "test", str(FUNCTIONS), function, *args], cwd=self.root,
+                              env={**self.env, "CODEX_HOME": str(self.home), **env},
+                              capture_output=True, text=True, timeout=15)
+
+    def update(self, message="", **env):
+        return self.invoke("update_codex_skills", message, **env)
+
+    def test_retry_publishes_existing_commit_without_creating_another(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "remote", "set-url", "--push", "origin", str(self.root / "offline"))
+        (self.skills / "new-skill").write_text("local edit")
+        self.assertNotEqual(self.update("publish new skill").returncode, 0)
+        pending = self.git(self.skills, "rev-parse", "HEAD")
+        self.assertNotEqual(self.git(self.origin, "rev-parse", "main"), pending)
+        self.git(self.skills, "remote", "set-url", "--push", "origin", str(self.origin))
+        self.assertEqual(self.update().returncode, 0)
+        self.assertNotEqual(self.git(self.origin, "rev-parse", "main"), pending)
+        retry = self.update("publish new skill")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), pending)
+
+    def test_synchronized_clean_checkout_does_not_require_push_access(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "remote", "set-url", "--push", "origin", str(self.root / "offline"))
+        result = self.update("publish if needed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_new_skills_publish_when_status_hides_untracked_files(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "config", "status.showUntrackedFiles", "no")
+        (self.skills / "new-skill").write_text("new skill")
+        self.assertIn("new-skill", self.invoke("status_codex_skills").stdout)
+        result = self.update("add skill")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"new-skill", self.git(self.origin, "ls-tree", "--name-only", "main"))
+
+    def test_failed_change_detection_stops_before_sync(self):
+        self.assertEqual(self.update().returncode, 0)
+        (self.skills / "new-skill").touch()
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        wrapper = fake_bin / "git"
+        wrapper.write_text('#!/bin/sh\nif [ "$1" = status ]; then exit 23; fi\nexec "$TEST_GIT" "$@"\n')
+        wrapper.chmod(0o755)
+        before = self.git(self.origin, "rev-parse", "main")
+        result = self.update("upload", PATH=str(fake_bin) + os.pathsep + self.env["PATH"],
+                             TEST_GIT=shutil.which("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
+
+    def test_nested_directory_cannot_update_parent(self):
+        self.git(self.root, "clone", "-q", str(self.origin), str(self.home))
+        self.skills.mkdir()
+        (self.skills / "local").touch()
+        (self.home / "outside").touch()
+        self.git(self.home, "add", "outside")
+        before = self.git(self.home, "rev-parse", "HEAD")
+        staged = self.git(self.home, "diff", "--cached")
+        status = self.invoke("status_codex_skills")
+        self.assertNotEqual(status.returncode, 0)
+        self.assertNotIn("outside", status.stdout)
+        for message in ("", "publish skills"):
+            with self.subTest(message=message):
+                self.assertNotEqual(self.update(message).returncode, 0)
+                self.assertEqual(self.git(self.home, "rev-parse", "HEAD"), before)
+                self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
+                self.assertEqual(self.git(self.home, "diff", "--cached"), staged)
+                self.assertFalse((self.skills / ".git").exists())
+
+    def test_aliases_to_the_parent_checkout_cannot_publish(self):
+        self.git(self.root, "clone", "-q", str(self.origin), str(self.home))
+        (self.home / "outside").touch()
+        self.git(self.home, "add", "outside")
+        before = self.git(self.home, "rev-parse", "HEAD")
+        staged = self.git(self.home, "diff", "--cached")
+        for alias in ("gitfile", "gitdir symlink", "skills symlink"):
+            with self.subTest(alias=alias):
+                if alias == "skills symlink":
+                    self.skills.symlink_to(".", target_is_directory=True)
+                else:
+                    self.skills.mkdir()
+                    if alias == "gitfile":
+                        (self.skills / ".git").write_text("gitdir: ../.git\n")
+                    else:
+                        (self.skills / ".git").symlink_to("../.git", target_is_directory=True)
+                try:
+                    self.assertNotEqual(self.invoke("status_codex_skills").returncode, 0)
+                    result = self.update("publish skills")
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.git(self.home, "rev-parse", "HEAD"), before)
+                    self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
+                    self.assertEqual(self.git(self.home, "diff", "--cached"), staged)
+                finally:
+                    if self.skills.is_symlink():
+                        self.skills.unlink()
+                    else:
+                        (self.skills / ".git").unlink()
+                        self.skills.rmdir()
+
+    def test_bootstrap_reports_conflicts_before_installing_anything(self):
+        self.skills.mkdir(parents=True)
+        (self.skills / "same").write_text("local edit\n")
+        (self.skills / "pointer").symlink_to("other")
+        (self.skills / "nested").symlink_to(self.root, target_is_directory=True)
+        result = self.update()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        for path in ("same", "pointer", "nested"):
+            self.assertIn(path, result.stderr)
+        self.assertEqual((self.skills / "same").read_text(), "local edit\n")
+        self.assertEqual(os.readlink(self.skills / "pointer"), "other")
+        self.assertEqual(os.readlink(self.skills / "nested"), str(self.root))
+        self.assertFalse((self.root / "skill").exists())
+        self.assertFalse((self.skills / "a-missing").exists())
+        self.assertFalse((self.skills / ".git").exists())
+
+    def test_compatible_bootstrap_preserves_local_files_and_can_publish(self):
+        self.skills.mkdir(parents=True)
+        (self.skills / "same").write_text("shared\n")
+        (self.skills / "pointer").symlink_to("same")
+        (self.skills / "local").write_text("keep\n")
+        result = self.update()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.skills / "a-missing").read_text(), "from upstream\n")
+        self.assertEqual((self.skills / "nested/skill").read_text(), "upstream skill\n")
+        self.assertEqual(self.git(self.skills, "status", "--porcelain"), b"?? local\n")
+        result = self.update("publish skills")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.origin, "show", "main:local"), b"keep\n")
+
+    def test_checkout_failure_preserves_local_files_and_allows_retry(self):
+        self.skills.mkdir(parents=True)
+        (self.skills / "local").write_text("keep\n")
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        wrapper = fake_bin / "git"
+        wrapper.write_text(
+            '#!/bin/sh\ncase "$1" in checkout|checkout-index) echo "checkout failed" >&2; '
+            'exit 42;; esac\nexec "$TEST_GIT" "$@"\n')
+        wrapper.chmod(0o755)
+        result = self.update(PATH=str(fake_bin) + os.pathsep + self.env["PATH"],
+                             TEST_GIT=shutil.which("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checkout failed", result.stderr)
+        self.assertEqual((self.skills / "local").read_text(), "keep\n")
+        self.assertFalse((self.skills / ".git").exists())
+        result = self.update()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.skills, "status", "--porcelain"), b"?? local\n")
+
+    def test_linked_worktree_ignores_foreign_git_paths_and_keeps_transport_config(self):
+        self.home.mkdir()
+        self.git(self.source, "worktree", "add", "-q", "-b", "skills", str(self.skills))
+        self.git(self.skills, "remote", "add", "origin", REMOTE)
+        self.git(self.skills, "config", "branch.skills.remote", "origin")
+        self.git(self.skills, "config", "branch.skills.merge", "refs/heads/main")
+        (self.skills / "changed").write_text("skills edit")
+        result = self.update(GIT_DIR=str(self.source / ".git"), GIT_WORK_TREE=str(self.source),
+                             GIT_INDEX_FILE=str(self.source / ".git/index"),
+                             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_COUNT="1",
+                             GIT_CONFIG_KEY_0="url." + self.origin.as_uri() + ".insteadOf",
+                             GIT_CONFIG_VALUE_0=REMOTE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.skills, "status", "--porcelain"), b"?? changed\n")
+
+    def test_absent_directory_is_cloned(self):
+        result = self.update()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.skills, "rev-parse", "--show-toplevel").decode().strip(),
+                         str(self.skills.resolve()))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -42,13 +42,26 @@ failures leave the timestamp unchanged and retry on the next launch.
 The timestamp is `${XDG_STATE_HOME:-$HOME/.local/state}/ubuntu18_zsh_configure/vim-undo-cleanup`.
 Noninteractive shells and installations without `~/.vim/vimrc` skip the check.
 
-Run the regression checks with Zsh and Python 3 (standard library only):
+`acodex`, `tcodex`, and `dcodex` inherit the base configuration’s Superpowers
+startup and RTK hooks. The launchers check generated and cached profiles on use.
+Hook projection uses Python 3.11+ and the workflow manager’s installed `tomlkit`
+package. Profile-specific hooks keep their native handler positions and saved
+approvals.
+
+Use `status_codex_skills` to inspect the skills checkout, including new files.
+`update_codex_skills ''` pulls. Supplying a commit message also publishes local
+changes. After a failed push, rerun the upload with a message to publish the
+existing commit.
+
+Run the regression checks with Zsh and Python 3:
 
 ```sh
 python3 tests/test_plugin.py
 python3 tests/test_java.py
 python3 tests/function/test_clean_vim_undo.py
 python3 tests/function/test_clean_vim_undo_weekly.py
+python3 tests/function/test_codex_profile_hooks.py
+python3 tests/function/test_update_codex_skills.py
 zsh -n ubuntu18_zsh_configure.plugin.zsh
 zsh -n function/function.zsh
 zsh -n function/clean_vim_undo.zsh
