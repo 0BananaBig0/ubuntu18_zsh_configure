@@ -443,18 +443,20 @@ function update_codex_skills() {
             echo "No commit message provided, only executing git pull..."
             git pull || { echo "git pull failed"; exit 1; }
         else
-            # Full workflow: add → commit → pull --rebase → push
             echo "Executing full git workflow..."
-            # Check if there are any changes to commit
-            if ! git status --porcelain | grep -q .; then
+            local changes ahead
+            changes="$(git status --porcelain --untracked-files=normal)" || { echo "git status failed"; exit 1; }
+            if [[ -n "$changes" ]]; then
+                git add . || { echo "git add failed"; exit 1; }
+                git commit -m "$msg" || { echo "git commit failed"; exit 1; }
+            else
                 echo "No changes detected. Skipping add/commit."
-                git pull || { echo "git pull failed"; exit 1; }
-                exit 0
             fi
-            git add . || { echo "git add failed"; exit 1; }
-            git commit -m "$msg" || { echo "git commit failed"; exit 1; }
             git pull --rebase || { echo "git pull failed"; exit 1; }
-            git push || { echo "git push failed"; exit 1; }
+            ahead="$(git rev-list --count '@{upstream}..HEAD')" || { echo "Cannot check upstream commits"; exit 1; }
+            if (( ahead > 0 )); then
+                git push || { echo "git push failed"; exit 1; }
+            fi
         fi
     )
     return $?
