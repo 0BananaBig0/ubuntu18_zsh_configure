@@ -407,45 +407,134 @@ function ensure_dracula_konsole() {
     echo "Dracula theme installed at: $target"
 }
 
+function _codex_skills_git_context() {
+    local name names
+    names=$(git rev-parse --local-env-vars) || return 1
+    for name in ${(f)names}; do
+        case "$name" in
+            GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS) ;;
+            *) unset "$name" ;;
+        esac
+    done
+}
+
+function _codex_skills_checkout_status() {
+    local top gitdir backlink records
+    if [[ $PWD == "${CODEX_HOME:A}" ]]; then
+        print -u2 -- "Select a separate skills directory."
+        return 1
+    fi
+    if [[ -L .git ]]; then
+        print -u2 -- "Skills Git directory is a symbolic link: $PWD/.git"
+        return 1
+    fi
+    if ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
+        if [[ ! -e .git ]]; then
+            return 2
+        fi
+        print -u2 -- "Cannot resolve skills checkout: $PWD"
+        return 1
+    fi
+    if [[ ${top:A} != "$PWD" ]]; then
+        print -u2 -- "Skills directory is inside another checkout: $top"
+        return 1
+    fi
+    if [[ -f .git ]]; then
+        gitdir=$(git rev-parse --absolute-git-dir) || return 1
+        if [[ -f $gitdir/gitdir ]]; then
+            IFS= read -r backlink < "$gitdir/gitdir" || return 1
+            [[ $backlink == /* ]] || backlink="$gitdir/$backlink"
+            [[ ${backlink:A} == "$PWD/.git" ]] && return 0
+        else
+            records=$(git --git-dir "$gitdir" worktree list --porcelain -z) || return 1
+            [[ ${records%%$'\0'*} == "worktree $PWD" ]] && return 0
+        fi
+        print -u2 -- "Skills directory is not a registered worktree: $PWD"
+        return 1
+    fi
+    return 0
+}
+
+function _codex_skills_bootstrap() (
+    local repo_url=$1 destination=$PWD tmpdir tracked rel parent source filemode
+    local -a missing conflicts modes
+    tmpdir=$(mktemp -d "${destination:h}/.skills-bootstrap.XXXXXX") || return 1
+    trap 'rm -rf -- "$tmpdir"' EXIT
+    git clone --no-checkout -- "$repo_url" "$tmpdir" || return 1
+    tracked=$(
+        cd -- "$tmpdir" || exit 1
+        git read-tree HEAD && git checkout-index --all && git ls-files -z
+    ) || return 1
+    filemode=$(git -C "$tmpdir" config --bool --get core.filemode) || return 1
+    if [[ $filemode == true ]]; then
+        zmodload -F zsh/stat b:zstat || return 1
+    fi
+    for rel in "${(@0)tracked}"; do
+        [[ -n $rel ]] || continue
+        source="$tmpdir/$rel"
+        parent=${rel:h}
+        while [[ $parent != . && ! -L $parent && ( ! -e $parent || -d $parent ) ]]; do
+            parent=${parent:h}
+        done
+        if [[ $parent != . ]]; then
+            conflicts+=("$parent")
+        elif [[ ! -e $rel && ! -L $rel ]]; then
+            missing+=("$rel")
+        elif [[ -L $rel && -L $source ]]; then
+            if [[ $(readlink -z -- "$rel") != "$(readlink -z -- "$source")" ]]; then
+                conflicts+=("$rel")
+            fi
+        elif [[ ! -L $rel && ! -L $source && -d $rel && -d $source ]]; then
+            continue  # An existing submodule is outside this checkout's file installation.
+        elif [[ ! -L $rel && ! -L $source && -f $rel && -f $source ]] && cmp -s -- "$rel" "$source"; then
+            if [[ $filemode == true ]]; then
+                zstat -A modes +mode -- "$rel" "$source" || return 1
+                (( (modes[1] ^ modes[2]) & 8#100 )) && conflicts+=("$rel")
+            fi
+        else
+            conflicts+=("$rel")
+        fi
+    done
+    if (( ${#conflicts} )); then
+        print -u2 -- "Skills initialization conflicts in $PWD"
+        printf '%s\n' "${(@u)conflicts}" >&2
+        return 1
+    fi
+
+    # Git refuses to overwrite a path created after preflight without --force.
+    if (( ${#missing} )); then
+        (cd -- "$tmpdir" && printf '%s\0' "${missing[@]}" |
+            git checkout-index -z --stdin --prefix="$destination/") || return 1
+    fi
+    mv -Tn -- "$tmpdir/.git" .git && [[ ! -e "$tmpdir/.git" ]] || return 1
+)
+
 function update_codex_skills() {
-    local msg="$1"
+    local msg="${1:-}"
     local repo_url="git@gitee.com:banana33/skills.git"
     (
-        # Ensure the parent directory exists
-        mkdir -p "${CODEX_HOME}" || { echo "Failed to create ${CODEX_HOME}"; exit 1; }
-        # Case 1: skills directory does not exist at all → just clone directly
-        if [[ ! -d "${CODEX_HOME}/skills" ]]; then
-            echo "Skills directory does not exist. Cloning repository..."
-            git clone "$repo_url" "${CODEX_HOME}/skills" || { echo "git clone failed"; exit 1; }
-            cd "${CODEX_HOME}/skills" || exit 1
-        else
-            cd "${CODEX_HOME}/skills" || exit 1
-            # Case 2: skills directory exists but is NOT a git repository
-            if ! git rev-parse --git-dir >/dev/null 2>&1; then
-                echo "Skills directory exists but is not a git repo. Initializing..."
-                # Clone into a temp directory first (git clone won't overwrite non-empty dirs)
-                local tmpdir
-                tmpdir="$(mktemp -d)" || { echo "Failed to create temp dir"; exit 1; }
-                git clone "$repo_url" "$tmpdir" || { echo "git clone failed"; exit 1; }
-                # Move .git into the existing skills directory
-                mv "$tmpdir/.git" . || { echo "Failed to move .git"; exit 1; }
-                # Restore tracked files (overwrites local files with repo versions)
-                git checkout -- . 2>/dev/null
-                # Clean up temp directory
-                rm -rf "$tmpdir"
-                echo "Repository initialized successfully."
-            fi
-            # Case 3: already a git repo → fall through to normal workflow below
+        local result changes ahead
+        _codex_skills_git_context || exit 1
+        mkdir -p -- "$CODEX_HOME" || exit 1
+        if [[ ! -e $CODEX_HOME/skills && ! -L $CODEX_HOME/skills ]]; then
+            git clone -- "$repo_url" "$CODEX_HOME/skills" || exit 1
         fi
-        # --- From this point, skills/ is guaranteed to be a git repository ---
+        cd -P -- "$CODEX_HOME/skills" || exit 1
+        result=0
+        _codex_skills_checkout_status || result=$?
+        if (( result == 2 )); then
+            _codex_skills_bootstrap "$repo_url" || exit 1
+            _codex_skills_checkout_status || exit 1
+            echo "Repository initialized successfully."
+        elif (( result != 0 )); then
+            exit "$result"
+        fi
         if [[ -z "$msg" ]]; then
-            # No commit message → only pull the latest changes
             echo "No commit message provided, only executing git pull..."
             git pull || { echo "git pull failed"; exit 1; }
         else
             echo "Executing full git workflow..."
-            local changes ahead
-            changes="$(git status --porcelain --untracked-files=normal)" || { echo "git status failed"; exit 1; }
+            changes=$(git status --porcelain --untracked-files=normal) || { echo "git status failed"; exit 1; }
             if [[ -n "$changes" ]]; then
                 git add . || { echo "git add failed"; exit 1; }
                 git commit -m "$msg" || { echo "git commit failed"; exit 1; }
@@ -453,23 +542,20 @@ function update_codex_skills() {
                 echo "No changes detected. Skipping add/commit."
             fi
             git pull --rebase || { echo "git pull failed"; exit 1; }
-            ahead="$(git rev-list --count '@{upstream}..HEAD')" || { echo "Cannot check upstream commits"; exit 1; }
+            ahead=$(git rev-list --count '@{upstream}..HEAD') || { echo "Cannot check upstream commits"; exit 1; }
             if (( ahead > 0 )); then
                 git push || { echo "git push failed"; exit 1; }
             fi
         fi
     )
-    return $?
 }
 
-function status_codex_skills() {
-    local msg="$1"
-    (
-        cd "${CODEX_HOME}/skills" || { echo "Failed to enter directory ${CODEX_HOME}/skills"; exit 1; }
-        git status
-    )
-    return $?
-}
+function status_codex_skills() (
+    _codex_skills_git_context || return 1
+    cd -P -- "$CODEX_HOME/skills" || return 1
+    _codex_skills_checkout_status || return 1
+    git status --untracked-files=normal
+)
 
 function is_remote_ssh() {
     # 1. 必须存在 SSH_CONNECTION 变量（SSH 会话的标志）

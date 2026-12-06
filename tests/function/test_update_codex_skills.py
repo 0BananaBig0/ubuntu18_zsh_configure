@@ -160,7 +160,7 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         (self.skills / "same").write_text("shared\n")
         (self.skills / "pointer").symlink_to("same")
         (self.skills / "local").write_text("keep\n")
-        result = self.update()
+        result = self.update(GIT_CONFIG=os.devnull)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.skills / "a-missing").read_text(), "from upstream\n")
         self.assertEqual((self.skills / "nested/skill").read_text(), "upstream skill\n")
@@ -168,6 +168,21 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         result = self.update("publish skills")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git(self.origin, "show", "main:local"), b"keep\n")
+
+    def test_bootstrap_detects_a_conflicting_executable_bit(self):
+        (self.source / "same").chmod(0o755)
+        self.git(self.source, "commit", "-qam", "make same executable")
+        self.git(self.source, "push", str(self.origin), "main")
+        self.skills.mkdir(parents=True)
+        local_file = self.skills / "same"
+        local_file.write_text("shared\n")
+        local_file.chmod(0o644)
+
+        result = self.update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("same", result.stderr)
+        self.assertEqual(local_file.stat().st_mode & 0o777, 0o644)
+        self.assertFalse((self.skills / ".git").exists())
 
     def test_checkout_failure_preserves_local_files_and_allows_retry(self):
         self.skills.mkdir(parents=True)
@@ -203,6 +218,34 @@ class UpdateCodexSkillsTests(unittest.TestCase):
                              GIT_CONFIG_VALUE_0=REMOTE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git(self.skills, "status", "--porcelain"), b"?? changed\n")
+
+    def test_bootstrap_staging_is_outside_the_skills_worktree(self):
+        self.skills.mkdir(parents=True)
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        wrapper = fake_bin / "git"
+        wrapper.write_text(
+            '#!/bin/sh\nif [ "$1" = checkout-index ]; then\n'
+            '  case "$PWD" in "$CODEX_HOME"/skills/*) exit 42;; esac\n'
+            'fi\nexec "$TEST_GIT" "$@"\n')
+        wrapper.chmod(0o755)
+        result = self.update(PATH=str(fake_bin) + os.pathsep + self.env["PATH"],
+                             TEST_GIT=shutil.which("git"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.skills / ".git").is_dir())
+
+    def test_gitfile_must_belong_to_the_selected_worktree(self):
+        self.home.mkdir()
+        other = self.root / "other"
+        self.git(self.source, "worktree", "add", "-q", "-b", "skills", str(self.skills))
+        self.git(self.source, "worktree", "add", "-q", "-b", "other", str(other))
+        (self.skills / ".git").write_text((other / ".git").read_text())
+        (self.skills / "local").write_text("local skill\n")
+        original = self.git(other, "rev-parse", "HEAD")
+
+        self.assertNotEqual(self.invoke("status_codex_skills").returncode, 0)
+        self.assertNotEqual(self.update("publish skills").returncode, 0)
+        self.assertEqual(self.git(other, "rev-parse", "HEAD"), original)
 
     def test_absent_directory_is_cloned(self):
         result = self.update()
