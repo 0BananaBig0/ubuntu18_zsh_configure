@@ -812,3 +812,32 @@ function tcodex() {
 function dcodex() {
     tcodex -c 'model="deepseek-flash"' "$@"
 }
+
+function c_hapi() {
+    command hapi codex "$@"
+}
+
+function _hapi_codex_with_provider() {
+    local provider="$1"
+    shift
+    local -a leading_args=()
+
+    # HAPI recognizes subcommands only as the first argument after codex.
+    if [[ ${1-} == resume && -n ${2-} && $2 != -* ]]; then
+        leading_args=("$1" "$2")
+        shift 2
+    elif [[ -n ${1-} && $1 != -* ]]; then
+        leading_args=("$1")
+        shift
+    fi
+
+    c_hapi "${leading_args[@]}" -c "model_provider=\"$provider\"" "$@"
+}
+
+function tc_hapi() {
+    _hapi_codex_with_provider custom "$@"
+}
+
+function ac_hapi() {
+    _hapi_codex_with_provider openai "$@"
+}
