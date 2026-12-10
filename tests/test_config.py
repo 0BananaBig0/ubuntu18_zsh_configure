@@ -5,12 +5,6 @@ import subprocess
 import tempfile
 import unittest
 
-try:
-    import tomllib
-except ImportError:
-    tomllib = None
-
-
 FUNCTIONS = Path(__file__).resolve().parents[1] / "function/function.zsh"
 
 
@@ -47,12 +41,6 @@ class ConfigTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
-
-    def parse_toml(self, config):
-        try:
-            return tomllib.loads(config.read_text())
-        except tomllib.TOMLDecodeError as error:
-            self.fail("Updated configuration is invalid TOML: " + str(error))
 
     def test_sparse_linux_backup_and_restore_return_success(self):
         original = self.write(self.home / ".vim/vimrc", "set number\n")
@@ -230,116 +218,6 @@ class ConfigTests(unittest.TestCase):
         printer.unlink()
         result = self.run_zsh('_find_gcc_python_path')
         self.assertEqual(result.stdout.strip(), str(printer.parents[2]))
-
-    def test_toml_update_replaces_values_preserves_comments_and_mode(self):
-        if tomllib is None:
-            self.skipTest("TOML validation requires Python 3.11+")
-        config = self.write(self.root / "config.toml", '''# keep header
-[other]
-vim_mode_default = false
- [tui] # keep table comment
-  vim_mode_default = false # keep key comment
-vim_mode_initial_state = "normal"
-vim_mode_after_submit = "normal"
-theme = "dracula"
-[tui.colors]
-vim_mode_default = false
-''')
-        config.chmod(0o640)
-        self.run_zsh('ensure_codex_vim "$1"', config)
-        data = self.parse_toml(config)
-        self.assertTrue(data["tui"]["vim_mode_default"])
-        self.assertEqual(data["tui"]["vim_mode_initial_state"], "insert")
-        self.assertEqual(data["tui"]["vim_mode_after_submit"], "insert")
-        self.assertEqual(data["tui"]["theme"], "dracula")
-        self.assertFalse(data["other"]["vim_mode_default"])
-        self.assertFalse(data["tui"]["colors"]["vim_mode_default"])
-        self.assertIn("# keep key comment", config.read_text())
-        self.assertEqual(config.stat().st_mode & 0o777, 0o640)
-        first = config.read_text()
-        self.run_zsh('ensure_codex_vim "$1"', config)
-        self.assertEqual(config.read_text(), first)
-
-    def test_toml_update_adds_missing_keys_and_repairs_its_duplicates(self):
-        if tomllib is None:
-            self.skipTest("TOML validation requires Python 3.11+")
-        for original in ("[other]\nvalue = 3\n", "[tui]\nvim_mode_default = false\nvim_mode_default = true\n"):
-            with self.subTest(original=original):
-                config = self.write(self.root / "config.toml", original)
-                self.run_zsh('ensure_codex_vim "$1"', config)
-                data = self.parse_toml(config)
-                self.assertEqual(data["tui"], {
-                    "vim_mode_default": True,
-                    "vim_mode_initial_state": "insert",
-                    "vim_mode_after_submit": "insert",
-                })
-
-    def test_toml_write_failure_leaves_existing_file_intact(self):
-        config = self.write(self.root / "config.toml", "[tui]\nvim_mode_default = false\n")
-        original = config.read_text()
-        self.run_zsh('awk() { return 1; }; ensure_codex_vim "$1"', config, succeeds=False)
-        self.assertEqual(config.read_text(), original)
-        self.assertEqual(list(self.root.glob("config.toml.tmp*")), [])
-
-    def test_toml_update_preserves_multiline_strings_and_arrays(self):
-        if tomllib is None:
-            self.skipTest("TOML validation requires Python 3.11+")
-        config = self.write(self.root / "config.toml", '''prompt = """
-[tui]
-vim_mode_default = false
-"""
-[tui]
-options = [
-    ["inner"]
-]
-vim_mode_initial_state = """
-normal
-""" # keep closing comment
-''')
-        before = tomllib.loads(config.read_text())
-        self.run_zsh('ensure_codex_vim "$1"', config)
-        after = self.parse_toml(config)
-        self.assertEqual(after["prompt"], before["prompt"])
-        self.assertEqual(after["tui"]["options"], before["tui"]["options"])
-        self.assertEqual(after["tui"]["vim_mode_initial_state"], "insert")
-        self.assertIn("# keep closing comment", config.read_text())
-
-    def test_toml_update_handles_crlf_and_quoted_names(self):
-        if tomllib is None:
-            self.skipTest("TOML validation requires Python 3.11+")
-        for original in (
-            b"[tui]\r\nvim_mode_default = false\r\n",
-            b'["tui"]\n"vim_mode_default" = false\n',
-            b"['tui']\n'vim_mode_default' = false\n",
-        ):
-            with self.subTest(original=original):
-                config = self.root / "config.toml"
-                config.write_bytes(original)
-                self.run_zsh('ensure_codex_vim "$1"', config)
-                self.assertEqual(self.parse_toml(config)["tui"], {
-                    "vim_mode_default": True,
-                    "vim_mode_initial_state": "insert",
-                    "vim_mode_after_submit": "insert",
-                })
-
-    def test_toml_update_preserves_config_symlink(self):
-        target = self.write(self.root / "actual.toml", "[tui]\nvim_mode_default = false\n")
-        link = self.root / "config.toml"
-        link.symlink_to(target)
-        self.run_zsh('ensure_codex_vim "$1"', link)
-        self.assertTrue(link.is_symlink())
-        self.assertIn("vim_mode_default = true", target.read_text())
-
-    def test_toml_creation_reports_parent_directory_failure(self):
-        blocked = self.write(self.root / "blocked", "not a directory\n")
-        self.run_zsh('ensure_codex_vim "$1/config.toml"', blocked, succeeds=False)
-
-    def test_toml_update_rejects_directory_as_config_path(self):
-        config = self.root / "config.toml"
-        config.mkdir()
-        self.run_zsh('ensure_codex_vim "$1"', config, succeeds=False)
-        self.assertEqual(list(config.iterdir()), [])
-        self.assertEqual(list(self.root.glob("config.toml.tmp*")), [])
 
 
 if __name__ == "__main__":

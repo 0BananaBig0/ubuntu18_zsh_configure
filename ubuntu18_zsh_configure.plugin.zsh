@@ -212,9 +212,9 @@ fi
 add_to_env_var "LD_LIBRARY_PATH" "/EDA/library/lib"
 if [[ -d /EDA/Mentor ]]; then
     export Mentor_Dir=/EDA/Mentor
-    export MGLS_LICENSE_FILE=$Mentor_Dir/license/license.dat
-    export MGC_LICENSE_FILE=$Mentor_Dir/license/license.dat
-    export LM_LICENSE_FILE=$Mentor_Dir/license/license.dat
+    export MGLS_LICENSE_FILE="$Mentor_Dir/license/license.dat"
+    export MGC_LICENSE_FILE="$MGLS_LICENSE_FILE"
+    export SALT_LICENSE_SERVER="${SALT_LICENSE_SERVER:-$MGLS_LICENSE_FILE}"
     add_to_env_var "CALIBRE_HOME" "${Mentor_Dir}/calibre"
     add_to_env_var "QUESTA_HOME" "${Mentor_Dir}/questasim"
     add_to_env_var "TESSENT_HOME" "${Mentor_Dir}/tessent"
@@ -229,10 +229,7 @@ fi
 # Synopsys settings
 if [[ -d /EDA/Synopsys ]]; then
     export Synopsys_Dir=/EDA/Synopsys
-    export SNPSLMV_LICENSE_FILE=27000@Banana
-    export LM_LICENSE_FILE=27000@Banana
-    export SNPSLMD_LICENSE_FILE=${Synopsys_Dir}/license/Synopsys.dat
-    export LM_LICENSE_FILE=$SNPSLMD_LICENSE_FILE
+    export SNPSLMD_LICENSE_FILE="$Synopsys_Dir/license/Synopsys.dat"
     if [[ -d $Synopsys_Dir/vcs/vcs ]]; then
         export VCS_HOME=$Synopsys_Dir/vcs/vcs
         export VCS_ARCH_OVERRIDE=linux
@@ -287,11 +284,9 @@ if [ -d "${BOSIOS}" ]; then
         [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
         # 获取所有版本目录，按版本号排序，取最新的
         node_versions=("${NVM_DIR}"/versions/node/*(-/Nn))
-        LATEST_VERSION=""
         NODE_PATH=""
         if (( ${#node_versions} )); then
             NODE_PATH="${node_versions[-1]}"
-            LATEST_VERSION="${NODE_PATH:t}"
             add_to_multiple_env_vars "${NODE_PATH}"
         fi
         unset node_versions

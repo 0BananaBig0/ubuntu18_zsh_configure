@@ -111,6 +111,31 @@ class PluginTests(unittest.TestCase):
                     output = self.run_zsh('TEST_PREFIX="$1"; setopt extended_glob\n' + self.startup_sections(only=heading) + '\nprint -r -- loaded', root)
                     self.assertEqual(output, "loaded")
 
+    def test_vendor_licenses_use_separate_settings(self):
+        with tempfile.TemporaryDirectory(prefix="zinit license ") as scratch:
+            root = Path(scratch)
+            for vendor in ("Mentor", "Synopsys"):
+                (root / "EDA" / vendor).mkdir(parents=True)
+            mentor = str(root / "EDA/Mentor/license/license.dat")
+            synopsys = str(root / "EDA/Synopsys/license/Synopsys.dat")
+            blocks = self.startup_sections(only="# Mentor  settings\n") + "\n" + self.startup_sections(
+                only="# Synopsys settings\n"
+            )
+            code = r"""
+                TEST_PREFIX="$1"
+                setopt extended_glob
+                unset LM_LICENSE_FILE SALT_LICENSE_SERVER
+                [[ -z "$2" ]] || export LM_LICENSE_FILE="$2"
+                [[ -z "$3" ]] || export SALT_LICENSE_SERVER="$3"
+            """ + blocks + r"""
+                command zsh -f -c 'print -rl -- "${LM_LICENSE_FILE-unset}" "$SALT_LICENSE_SERVER" \
+                    "$MGLS_LICENSE_FILE" "$MGC_LICENSE_FILE" "$SNPSLMD_LICENSE_FILE"'
+            """
+            for shared, salt in (("", ""), ("1234@shared.example", "29000@siemens.example")):
+                with self.subTest(shared_license=shared, salt_server=salt):
+                    output = self.run_zsh(code, root, shared, salt).splitlines()
+                    self.assertEqual(output, [shared or "unset", salt or mentor, mentor, mentor, synopsys])
+
     def test_node_selection_uses_numeric_order_and_real_installation_path(self):
         with tempfile.TemporaryDirectory(prefix="zinit node ") as scratch:
             root = Path(scratch)

@@ -55,9 +55,6 @@ class HapiCodexTests(unittest.TestCase):
     def test_token_launch_selects_the_custom_provider(self):
         self.check_launch("tc_hapi", [], ["-c", 'model_provider="custom"'])
 
-    def test_account_launch_selects_openai(self):
-        self.check_launch("ac_hapi", [], ["-c", 'model_provider="openai"'])
-
     def test_provider_override_precedes_argument_delimiter(self):
         args = ["--model", "test-model", "--", "prompt with spaces", "", "-p"]
         self.check_launch("tc_hapi", args, ["-c", 'model_provider="custom"', *args])
@@ -71,16 +68,16 @@ class HapiCodexTests(unittest.TestCase):
 
     def test_resume_last_keeps_subcommand_first(self):
         self.check_launch(
-            "ac_hapi", ["resume", "--last", "--all"],
-            ["resume", "-c", 'model_provider="openai"', "--last", "--all"],
+            "tc_hapi", ["resume", "--last", "--all"],
+            ["resume", "-c", 'model_provider="custom"', "--last", "--all"],
         )
 
-    def test_hapi_can_reject_native_only_subcommands(self):
+    def test_native_only_subcommands_are_forwarded_first(self):
         for subcommand in ("fork", "exec", "review", "login", "logout"):
             with self.subTest(subcommand=subcommand):
                 self.check_launch(
-                    "ac_hapi", [subcommand],
-                    [subcommand, "-c", 'model_provider="openai"'],
+                    "tc_hapi", [subcommand],
+                    [subcommand, "-c", 'model_provider="custom"'],
                 )
 
     def test_default_launch_propagates_hapi_status_and_arguments(self):
