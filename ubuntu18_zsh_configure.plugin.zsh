@@ -38,7 +38,7 @@ export AGENT_HOMES="${HOME}/.local/.codex_home"
 export CODEX_HOME="${AGENT_HOMES}/codex"
 export CLAUDE_CONFIG_DIR="${AGENT_HOMES}/claude"
 alias install_codex="sh ${HOME}/.local/bin/install_codex.sh"
-export HAPI_HOME="${AGENT_HOMES}/hapi"
+export HAPI_HOME="${HAPI_HOME:-${AGENT_HOMES}/hapi}"
 export PI_HOME="${AGENT_HOMES}/pi"
 export PI_CODING_AGENT_DIR="${PI_HOME}/agent"              # 叶子目录，值原样使用
 export PI_CODING_AGENT_SESSION_DIR="${PI_HOME}/sessions"   # 会话单独拆出，备份时可跳过
@@ -318,3 +318,6 @@ fi
 
 # Clean Vim undo files after environment setup, including the Vim PATH.
 _clean_vim_undo_weekly
+
+# Clean old HAPI logs after HAPI_HOME is configured.
+_clean_hapi_logs_weekly

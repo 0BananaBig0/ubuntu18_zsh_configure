@@ -46,6 +46,17 @@ Noninteractive shells and installations without `~/.vim/vimrc` skip the check.
 `$CODEX_HOME/config.toml`. Both share the hook approvals used by plain `codex`.
 Use `c_hapi` to launch HAPI with the default Codex provider.
 
+Run `clean_hapi_logs` in Zsh to delete HAPI's timestamped CLI and runner logs
+last modified more than 30 days ago. It reads `$HAPI_HOME/logs` at runtime and
+skips logs for running local processes, symlinks, and subdirectories. This
+leaves HAPI's database and session state untouched. The plugin defaults
+`HAPI_HOME` to `$HOME/.local/.codex_home/hapi` unless you already set it.
+
+Interactive startup checks in the background on the first launch and again
+on the first launch at least seven days after a successful check. Each log
+folder has its own `.hapi-log-cleanup` timestamp and lock. No cleanup runs
+when no interactive shell starts; use `clean_hapi_logs` to run it immediately.
+
 Use `status_codex_skills` to inspect the skills checkout, including new files.
 `update_codex_skills ''` pulls. Supplying a commit message also publishes local
 changes. After a failed push, rerun the upload with a message to publish the
@@ -58,12 +69,14 @@ python3 tests/test_plugin.py
 python3 tests/test_java.py
 python3 tests/function/test_clean_vim_undo.py
 python3 tests/function/test_clean_vim_undo_weekly.py
+python3 tests/function/test_clean_hapi_logs.py
 python3 tests/function/test_codex_profile_hooks.py
 python3 tests/function/test_hapi_codex.py
 python3 tests/function/test_update_codex_skills.py
 zsh -n ubuntu18_zsh_configure.plugin.zsh
 zsh -n function/function.zsh
 zsh -n function/clean_vim_undo.zsh
+zsh -n function/clean_hapi_logs.zsh
 ```
 
 The tests exercise environment updates, project-root discovery, and optional

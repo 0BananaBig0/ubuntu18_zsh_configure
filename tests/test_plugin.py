@@ -32,12 +32,12 @@ class PluginTests(unittest.TestCase):
             ("# Mentor  settings\n", "# Synopsys settings\n"),
             ("# Synopsys settings\n", "# Alias pip3\n"),
             ("# Alias pip3\n", "# Ruby and rbenv configuration\n"),
-            ("# Set env for eda-rocky8\n", None),
+            ("# Set env for eda-rocky8\n", "# Clean Vim undo files"),
         ):
             if only and start != only:
                 continue
             section = text.split(start, 1)[1]
-            sections.append(section.split(end, 1)[0] if end else section)
+            sections.append(section.split(end, 1)[0])
         return "\n".join(sections).replace(
             "${HOME}", "${TEST_PREFIX}/home"
         ).replace("/EDA/", "${TEST_PREFIX}/EDA/").replace(
