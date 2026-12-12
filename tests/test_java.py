@@ -1,5 +1,6 @@
 """Check Java matching with local fixtures: python3 tests/test_java.py."""
 
+import json
 from pathlib import Path
 import shlex
 import subprocess
@@ -112,12 +113,35 @@ class JavaTests(unittest.TestCase):
         self.java(self.jvm / "java-21", 'openjdk version "21.0.7"')
         self.assertEqual(self.run_function("_find_latest_jdk"), str(latest))
 
+    def test_restore_uses_only_compatible_jdks_even_for_latest(self):
+        saved = self.root / "backup/vim/coc-settings.json"
+        saved.parent.mkdir(parents=True)
+        saved.write_text('{"inlayHint.enable": true, "other": 1}\n')
+        old = self.java(self.jvm / "java-latest", 'openjdk version "1.8.0_452"')
+        code = 'HOME=' + shlex.quote(str(self.root)) + '; restore_linux_config "$HOME/backup"'
+        self.run_function(code, java_bin=old)
+        restored = self.root / ".vim/coc-settings.json"
+        self.assertEqual(json.loads(restored.read_text()), json.loads(saved.read_text()))
+        modern = self.jvm / "java-21"
+        self.java(modern, 'openjdk version "21"')
+        self.run_function(code, java_bin=old)
+        self.assertEqual(json.loads(restored.read_text())["xml.java.home"], str(modern))
+        self.run_function(code, java_bin=modern / "bin/java")
+        self.assertEqual(json.loads(restored.read_text()), json.loads(saved.read_text()))
+
     def test_latest_symlink_keeps_original_fallback_behavior(self):
         older = self.jvm / "java-17"
         self.java(older, 'openjdk version "17.0.15"')
         self.java(self.jvm / "java-21", 'openjdk version "21.0.7"')
         (self.jvm / "java-latest").symlink_to(older, target_is_directory=True)
         self.assertEqual(self.run_function("_find_latest_jdk"), str(self.jvm / "java-21"))
+
+    def test_compatible_lookup_keeps_priority_after_an_outdated_latest(self):
+        self.java(self.jvm / "a-latest", 'openjdk version "1.8.0_452"')
+        self.java(self.jvm / "b-latest", 'openjdk version "11"')
+        self.java(self.jvm / "java-21", 'openjdk version "21"')
+        code = 'find() { print -r -- "$1/a-latest"; }; _find_latest_jdk --compatible'
+        self.assertEqual(self.run_function(code), str(self.jvm / "b-latest"))
 
     def test_aliases_launch_once_and_keep_last_matching_path(self):
         home = self.jvm / "java-17"

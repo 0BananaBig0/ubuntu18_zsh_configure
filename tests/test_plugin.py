@@ -174,6 +174,26 @@ class PluginTests(unittest.TestCase):
             ''', cwd=scratch)
             self.assertEqual(result.splitlines(), [scratch, scratch])
 
+    def test_startup_keeps_spaced_home_with_word_splitting(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            home = root / "My Home"
+            (home / ".Qt6").mkdir(parents=True)
+            result = subprocess.run(["zsh", "-fc", '''
+                go() { :; }
+                perl() { :; }
+                rbenv() { :; }
+                setopt shwordsplit
+                source "$1" || exit 1
+                [[ -o shwordsplit && $Qt6_DIR == "$HOME/.Qt6" ]] || exit 2
+            ''', "plugin-test", str(PLUGIN)], cwd=root, capture_output=True, text=True, timeout=5,
+                env={"HOME": str(home), "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            for name in (".local/.go", ".local/perl5", ".rbenv/bin"):
+                self.assertTrue((home / name).is_dir())
+            self.assertEqual(list(root.iterdir()), [home])
+
     def test_strict_startup_preserves_options_and_loop_variables(self):
         with tempfile.TemporaryDirectory() as scratch:
             setup = Path(scratch) / "catkin_ws/devel/setup.zsh"
@@ -382,12 +402,13 @@ class PluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="node paths ") as scratch:
             root = Path(scratch)
             modules = root / "data/bosios/node_modules"
-            for name in ("a", "b", "c", "d", "e", "x:y"):
+            for name in ("a", "b", "c", "d", "e", "x:y", "@scope/p", "@scope/q"):
                 for subdir in ("bin", "lib", "include", "share"):
                     (modules / name / subdir).mkdir(parents=True)
                 (modules / name / "lib/libexample.so").touch()
             (modules / ".bin").mkdir()
             output = self.run_zsh('''
+                export LC_ALL=C
                 TEST_PREFIX="$1"; setopt extended_glob
                 base="$1/data/bosios/node_modules"
                 functions[original_add]=$functions[add_to_multiple_env_vars]
@@ -401,12 +422,29 @@ class PluginTests(unittest.TestCase):
                 command zsh -fc 'print -rl -- "$PATH" "$LIBRARY_PATH" "$LD_LIBRARY_PATH" \
                     "$XDG_DATA_DIRS" "$C_INCLUDE_PATH" "$CPLUS_INCLUDE_PATH"'
             ''', root).splitlines()
-            paths = [str(modules / ".bin"), *(str(modules / n / "bin") for n in "edca"),
+            added = ["e", "d", "c", "a", "@scope/q", "@scope/p"]
+            paths = [str(modules / ".bin"), *(str(modules / n / "bin") for n in added),
                      "/usr/bin", str(modules / "b/bin"), "/bin"]
             expected = [":".join(paths)]
             for subdir in ("lib", "lib", "share", "include", "include"):
-                expected.append(":".join(str(modules / n / subdir) for n in "edcba"))
+                order = ["e", "d", "c", "b", "a", "@scope/q", "@scope/p"]
+                expected.append(":".join(str(modules / n / subdir) for n in order))
             self.assertEqual(output, expected)
+
+    def test_scoped_and_regular_packages_keep_numeric_glob_order(self):
+        section = self.startup_sections(only="# Set env for eda-rocky8\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            modules = Path(scratch) / "data/bosios/node_modules"
+            for name in ("a10", "a2", "@scope/a10", "@scope/a2"):
+                (modules / name / "include").mkdir(parents=True)
+            result = self.run_zsh('''
+                TEST_PREFIX="$1"
+                export LC_ALL=C
+                unset C_INCLUDE_PATH
+                setopt extended_glob numericglobsort
+            ''' + section + '\nprint -r -- "$C_INCLUDE_PATH"', scratch)
+            order = ("a10", "a2", "@scope/a10", "@scope/a2")
+            self.assertEqual(result.split(":"), [str(modules / n / "include") for n in order])
 
     def test_package_libraries_skip_javascript_only_directories(self):
         with tempfile.TemporaryDirectory() as scratch:

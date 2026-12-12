@@ -3,6 +3,9 @@ function clean_vim_undo() {
     # Let Vim evaluate computed settings instead of parsing Vimscript in the shell.
     command vim -N -n -i NONE --noplugin -es -u NONE -S /dev/stdin <<'VIM'
 try
+    if !exists('*readdir')
+        throw 'Vim with readdir() support is required'
+    endif
     let &undodir = ''
     execute 'source ' . fnameescape(expand('~/.vim/vimrc'))
     if empty(&undodir)
@@ -16,6 +19,7 @@ try
         return substitute(normalized, '/$', '', '')
     endfunction
     let directories = []
+    let seen = {}
     let home = s:UndoDirectory(expand('~'))
     for directory in split(&undodir, '\\\@<!,')
         let directory = substitute(substitute(directory, '^\s*', '', ''), '\\,', ',', 'g')
@@ -30,7 +34,8 @@ try
         if empty(directory) || directory ==# home
             throw 'Unsafe undodir: ' . directory
         endif
-        if isdirectory(directory)
+        if !has_key(seen, directory) && isdirectory(directory)
+            let seen[directory] = 1
             call add(directories, directory)
         endif
     endfor

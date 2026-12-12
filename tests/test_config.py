@@ -1,5 +1,6 @@
 """Configuration helpers, tested with isolated paths: python3 tests/test_config.py."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -85,6 +86,97 @@ class ConfigTests(unittest.TestCase):
         self.run_zsh('restore_linux_config "$1"', self.backup)
         self.assertEqual(original.read_text(), "set number\n")
         self.assertEqual(original.stat().st_mode & 0o777, 0o640)
+
+    def test_coc_backup_removes_only_the_top_level_java_home(self):
+        for src in (
+            '{"xml.java.home":"old","other":{"xml.java.home":"keep"}}',
+            '{"other":{"xml.java.home":"keep"},"xml.java.home":"old"}',
+        ):
+            self.write(self.home / ".vim/coc-settings.json", src)
+            self.run_zsh('backup_linux_config "$1"', self.backup)
+            saved = (self.backup / "vim/coc-settings.json").read_text()
+            self.assertEqual(json.loads(saved), {"other": {"xml.java.home": "keep"}})
+
+    def test_coc_round_trip_preserves_comments_and_escapes_new_path(self):
+        src = '{\n // keep\n "url": "https://example.org/*x*/", /* note */ "xml.java.home": "old",\n}\n'
+        target = self.write(self.home / ".vim/coc-settings.json", src)
+        jdk = '/jdk&#"21'
+        self.run_zsh('''
+            _check_java_version() { return 1; }
+            _find_latest_jdk() { print -r -- "$jdk"; }
+            jdk="$2"
+            backup_linux_config "$1" && restore_linux_config "$1"
+        ''', self.backup, jdk)
+        result = target.read_text()
+        for fragment in ("// keep", "/* note */", '"https://example.org/*x*/"', json.dumps(jdk)):
+            self.assertIn(fragment, result)
+        self.assertNotIn('"old"', result)
+
+    def test_coc_invalid_input_preserves_existing_destination(self):
+        live = self.home / ".vim/coc-settings.json"
+        saved = self.backup / "vim/coc-settings.json"
+        for operation, src, dest in (("backup", live, saved), ("restore", saved, live)):
+            for malformed in ('{"unfinished":', '{"a":[,]}', '{"a":{ /* bad */ ,}}',
+                              '{"a":NaN}', '{"a":Infinity}'):
+                with self.subTest(operation=operation, malformed=malformed):
+                    self.write(src, malformed)
+                    self.write(dest, '{"keep":true}')
+                    self.run_zsh('_check_java_version() { return 0; }; ' + operation + '_linux_config "$1"',
+                                 self.backup, succeeds=False)
+                    self.assertEqual(dest.read_text(), '{"keep":true}')
+                    self.assertEqual(list(dest.parent.iterdir()), [dest])
+
+    def test_transforms_refuse_self_references_and_link_loops(self):
+        live = self.home / ".vim/coc-settings.json"
+        saved = self.backup / "vim/coc-settings.json"
+        original = '{"xml.java.home":"original"}'
+        for operation, src, dest in (("backup", live, saved), ("restore", saved, live)):
+            self.write(src, original)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            for link in (src, dest):
+                with self.subTest(operation=operation, link=link):
+                    dest.symlink_to(link)
+                    try:
+                        self.run_zsh('_check_java_version() { return 0; }; ' + operation + '_linux_config "$1"',
+                                     self.backup, succeeds=False)
+                        self.assertEqual(src.read_text(), original)
+                        self.assertTrue(dest.is_symlink())
+                    finally:
+                        dest.unlink()
+            src.unlink()
+
+    def test_coc_removing_only_key_also_removes_trailing_comma(self):
+        self.write(self.home / ".vim/coc-settings.json", '{"xml.java.home": "/jdk", }\n')
+        self.run_zsh('backup_linux_config "$1"', self.backup)
+        self.assertEqual(json.loads((self.backup / "vim/coc-settings.json").read_text()), {})
+
+    def test_partial_gdb_transform_does_not_replace_previous_file(self):
+        for operation in ("backup", "restore"):
+            with self.subTest(operation=operation):
+                src, dest = self.home / ".gdbinit", self.backup / "others/.gdbinit"
+                if operation == "restore":
+                    src, dest = dest, src
+                self.write(src, "sys.path.insert(0, '__GCC_PYTHON_PATH__')\n")
+                self.write(dest, "previous\n")
+                self.run_zsh('''
+                    sed() { print partial; return 1; }
+                    _find_gcc_python_path() { print /usr/share/gcc/python; }
+                ''' + operation + '_linux_config "$1"', self.backup, succeeds=False)
+                self.assertEqual(dest.read_text(), "previous\n")
+                self.assertEqual(list(dest.parent.iterdir()), [dest])
+
+    def test_gdb_restore_only_looks_up_gcc_when_needed(self):
+        src = self.write(self.backup / "others/.gdbinit", "set history save on\n")
+        code = '''
+            _find_gcc_python_path() { touch "$HOME/lookup"; print -r -- "/gcc/python"; }
+            restore_linux_config "$1"
+        '''
+        self.run_zsh(code, self.backup)
+        self.assertFalse((self.home / "lookup").exists())
+        self.assertEqual((self.home / ".gdbinit").read_bytes(), src.read_bytes())
+        src.write_text("sys.path.insert(0, '__GCC_PYTHON_PATH__')\n")
+        self.run_zsh(code, self.backup)
+        self.assertEqual((self.home / ".gdbinit").read_text(), "sys.path.insert(0, '/gcc/python')\n")
 
     def test_linux_backup_does_not_hide_an_earlier_copy_failure(self):
         self.write(self.home / ".vim/vimrc", "set number\n")

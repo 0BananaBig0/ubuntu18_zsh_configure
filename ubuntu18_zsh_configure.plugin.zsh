@@ -7,7 +7,7 @@ PLUGIN_DIR="${0:h}"
 # Keep optional-path failures, unset variables and loop counters local to startup.
 () {
 setopt localoptions extended_glob bare_glob_qual
-unsetopt nounset errexit errreturn ksharrays ignorebraces
+unsetopt nounset errexit errreturn ksharrays ignorebraces shwordsplit
 local script dir p OS_PATH
 for script in "${PLUGIN_DIR}"/function/*.zsh(.N); do
     source "${script}"
@@ -41,7 +41,7 @@ export GIT_EDITOR="gvim"
 export AGENT_HOMES="${HOME}/.local/.codex_home"
 export CODEX_HOME="${AGENT_HOMES}/codex"
 export CLAUDE_CONFIG_DIR="${AGENT_HOMES}/claude"
-alias install_codex="sh ${HOME}/.local/bin/install_codex.sh"
+alias install_codex='sh "$HOME/.local/bin/install_codex.sh"'
 export HAPI_HOME="${HAPI_HOME:-${AGENT_HOMES}/hapi}"
 export PI_HOME="${AGENT_HOMES}/pi"
 export PI_CODING_AGENT_DIR="${PI_HOME}/agent"              # 叶子目录，值原样使用
@@ -127,8 +127,8 @@ alias clangs='clang -S -fverbose-asm'
 
 # Set Go language
 if command -v go > /dev/null 2>&1; then
-    if [ ! -s "${HOME}/.local/.go" ]; then
-        mkdir ${HOME}/.local/.go -p
+    if [[ ! -d "${HOME}/.local/.go" ]]; then
+        mkdir -p -- "${HOME}/.local/.go"
     fi
     add_to_env_var "GOPATH" "${HOME}/.local/.go"
     for p in ${(s.:.)GOPATH}; do
@@ -175,8 +175,8 @@ fi
 
 # Perl settings
 if command -v perl > /dev/null 2>&1; then
-    if [ ! -d ${HOME}/.local/perl5 ]; then
-        mkdir ${HOME}/.local/perl5 -p
+    if [[ ! -d "${HOME}/.local/perl5" ]]; then
+        mkdir -p -- "${HOME}/.local/perl5"
     fi
     add_to_env_var "PATH" "${HOME}/.local/perl5/bin"
     add_to_env_var "PERL5LIB" "${HOME}/.local/perl5/lib"
@@ -184,14 +184,14 @@ if command -v perl > /dev/null 2>&1; then
     add_to_env_var "PERL_LOCAL_LIB_ROOT" "${HOME}/.local/perl5"
     PERL_MB_OPT="--install_base \"${HOME}/.local/perl5\""; export PERL_MB_OPT;
     PERL_MM_OPT="INSTALL_BASE=${HOME}/.local/perl5"; export PERL_MM_OPT;
-    alias cpanm="cpanm --local-lib=${HOME}/.local/perl5"
+    alias cpanm='cpanm --local-lib="$HOME/.local/perl5"'
     alias pldb="perl -Mdiagnostics"
 fi
 
 
 
 # Qt6 settings
-if [ -d ${HOME}/.Qt6 ]; then
+if [[ -d "${HOME}/.Qt6" ]]; then
     export Qt6_DIR=${HOME}/.Qt6   # Replace with your Qt install path
     add_to_env_var "PATH" "${Qt6_DIR}/Tools/QtCreator/bin"
     for dir in "$Qt6_DIR"/*/gcc_64(-/N); do
@@ -267,8 +267,8 @@ done
 
 # Ruby and rbenv configuration
 if command -v rbenv > /dev/null 2>&1; then
-    if [ ! -s "${HOME}/.rbenv/bin" ]; then
-        mkdir ${HOME}/.rbenv/bin -p
+    if [[ ! -d "${HOME}/.rbenv/bin" ]]; then
+        mkdir -p -- "${HOME}/.rbenv/bin"
     fi
     add_to_env_var "PATH" "${HOME}/.rbenv/bin"
     eval "$(rbenv init - zsh)"
@@ -296,7 +296,13 @@ if [ -d "${BOSIOS}" ]; then
         add_to_multiple_env_vars "${OS_PATH}"
     done
     if [ -d "${BOSIOS}/node_modules" ]; then
-        _prepend_package_paths "${BOSIOS}"/node_modules/*(-/NOn)
+        local -a packages=("${BOSIOS}"/node_modules/[^@]*(-/NoN)
+                           "${BOSIOS}"/node_modules/@*/*(-/NoN))
+        if [[ -o numericglobsort ]]; then
+            _prepend_package_paths "${(@On)packages}"
+        else
+            _prepend_package_paths "${(@O)packages}"
+        fi
         add_to_env_var "PATH" "${BOSIOS}/node_modules/.bin"
     fi
 

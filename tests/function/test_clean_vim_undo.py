@@ -31,13 +31,13 @@ class CleanVimUndoTests(unittest.TestCase):
         os.utime(path, (timestamp, timestamp))
         return path
 
-    def run_cleanup(self, home=None):
+    def run_cleanup(self, home=None, script=SCRIPT):
         env = os.environ.copy()
         # Only the child process uses the fixture home; real undo files stay untouched.
         env["HOME"] = str(home or self.root)
         env.pop("SUDO_USER", None)
         return subprocess.run(
-            ["zsh", "-f", "-c", 'source "$1" && clean_vim_undo', "undo-test", str(SCRIPT)],
+            ["zsh", "-f", "-c", 'source "$1" && clean_vim_undo', "undo-test", str(script)],
             env=env, cwd=self.root, capture_output=True, text=True, timeout=10,
         )
 
@@ -76,6 +76,34 @@ class CleanVimUndoTests(unittest.TestCase):
         old = self.file("old", 40)
         self.assert_success(self.run_cleanup())
         self.assertFalse(old.exists())
+
+    def test_missing_readdir_stops_before_vimrc(self):
+        # Substitute an unavailable function in the capability check and the call.
+        script = self.root / "old-vim.zsh"
+        script.write_text(SCRIPT.read_text().replace("readdir", "MissingReadDir"))
+        with self.vimrc.open("a") as config:
+            config.write("call writefile(['called'], $HOME . '/loaded')\n")
+        result = self.run_cleanup(script=script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "loaded").exists())
+
+    def test_aliases_scan_each_directory_once(self):
+        alias = self.root / "undo-link"
+        alias.symlink_to(self.undo, target_is_directory=True)
+        script = self.root / "scan.zsh"
+        script.write_text(SCRIPT.read_text().replace("readdir(directory)", "CountScan(directory)"))
+        with self.vimrc.open("a") as config:
+            config.write("""
+function! CountScan(dir)
+    call writefile([a:dir], $HOME . '/scans', 'a')
+    return readdir(a:dir)
+endfunction
+let &undodir .= ',' . $HOME . '/undo-link'
+""")
+        old = self.file("expired", 45)
+        self.assert_success(self.run_cleanup(script=script))
+        self.assertFalse(old.exists())
+        self.assertEqual((self.root / "scans").read_text().splitlines(), [str(self.undo)])
 
     def test_multiple_paths_include_escaped_commas(self):
         other = self.root / "undo, second's"

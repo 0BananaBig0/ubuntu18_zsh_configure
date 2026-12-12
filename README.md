@@ -24,7 +24,8 @@ Chinese equivalents. Invalid positions, missing directories and paths containing
 a colon return failure. `add_to_multiple_env_vars` skips missing optional
 subdirectories, including when `errexit` is enabled.
 
-For packages under `/data/bosios/node_modules`, startup adds a `lib` directory
+For packages under `/data/bosios/node_modules`, including `@scope/package`,
+startup adds a `lib` directory
 only when it contains a native library (`.a`, `.so` or a versioned `.so`).
 If adding package paths would grow an individual variable beyond 120 KiB,
 startup warns and keeps its previous value. This leaves room below Linux's
@@ -35,7 +36,8 @@ last modified more than 30 days ago from every configured undo directory. It
 prints the number deleted, keeps newer files, symlinks and subdirectories, and
 does not scan subdirectories. Missing directories are skipped. Configuration
 errors, relative paths (including `.`), `/`, and the home directory cause failure
-before cleanup. Use absolute paths; `:set undodir=...` expands `~` and environment
+before cleanup. Paths resolving to the same directory share one scan.
+Use absolute paths; `:set undodir=...` expands `~` and environment
 variables using Vim's normal option handling.
 This requires Vim with `readdir()` (Vim 8.1.1485 or newer) and a vimrc compatible
 with that Vim. Unsupported Vim versions are rejected before loading the vimrc;
@@ -107,6 +109,12 @@ for file in *.zsh function/*.zsh; do zsh -n "$file" || exit 1; done
 ```
 
 The tests use temporary layouts, local Git remotes and offline font archives.
+
+`backup_linux_config` and `restore_linux_config` use Python 3 when processing
+`coc-settings.json`. Backup removes the top-level `xml.java.home` setting.
+Restore adds it only if the active Java is missing or too old and discovery
+finds Java 11 or newer. Both helpers replace each transformed configuration
+file only after that file is ready. A later failure can leave earlier files updated.
 
 Java discovery retains the existing `/usr/lib/jvm` search, preference for real
 directories containing `latest`, `bin/java` and `jre/bin/java` support, and

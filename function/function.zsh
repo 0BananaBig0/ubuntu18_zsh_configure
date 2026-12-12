@@ -272,11 +272,13 @@ function _java_version_string() {
 function _find_latest_jdk() {
     emulate -L zsh
     [[ -d /usr/lib/jvm ]] || return 1
-    local latest_dir
-    latest_dir=$(find /usr/lib/jvm -maxdepth 1 -type d -name '*latest*' 2>/dev/null | head -1)
-    if [[ -n "$latest_dir" ]]; then
-        readlink -f "$latest_dir" 2>/dev/null || print -r -- "$latest_dir"
-        return 0
+    if [[ $1 != --compatible ]]; then
+        local latest_dir
+        latest_dir=$(find /usr/lib/jvm -maxdepth 1 -type d -name '*latest*' 2>/dev/null | head -1)
+        if [[ -n "$latest_dir" ]]; then
+            readlink -f "$latest_dir" 2>/dev/null || print -r -- "$latest_dir"
+            return 0
+        fi
     fi
 
     local d java_bin canonical_java output ver best_ver
@@ -295,6 +297,13 @@ function _find_latest_jdk() {
             cached_versions[$canonical_java]="$ver"
         fi
         [[ -n "$ver" ]] || continue
+        if [[ $1 == --compatible ]]; then
+            _java_version_supported "$ver" || continue
+            if [[ ${d:t} == *latest* && ! -L $d ]]; then
+                print -r -- "$d"
+                return 0
+            fi
+        fi
         # 相同版本保留最后匹配的路径，包括原有的 JRE 链接路径
         homes_by_version[$ver]="$d"
     done
@@ -308,12 +317,105 @@ function _find_latest_jdk() {
 # 辅助：检查 PATH 中当前 java 是否 >= 11，不受其他已安装版本影响
 function _check_java_version() {
     emulate -L zsh
-    local output ver major
+    local output ver
     output=$(java -version 2>&1) || return 1
     ver=$(_java_version_string "$output") || return 1
+    _java_version_supported "$ver"
+}
+
+function _java_version_supported() {
+    local ver="$1" major
     [[ "$ver" == 1.* ]] && ver="${ver#1.}"
     major="${ver%%[^0-9]*}"
     (( 10#$major >= 11 ))
+}
+
+# Keep the old file until both the filter and permission update succeed.
+function _write_config() {
+    emulate -L zsh
+    local src="$1" target="$2" mode="$3" tmp
+    shift 3
+    if [[ -L $target ]]; then
+        [[ -f $target ]] || return 1
+        target="${target:P}"
+    fi
+    if [[ $target -ef $src || -L $target || ( -e $target && ! -f $target ) ]]; then
+        print -u2 -r -- "Cannot replace configuration file: $target"
+        return 1
+    fi
+    tmp=$(mktemp -- "${target:h}/.config.XXXXXXXX") || return 1
+    {
+        "$@" "$src" >| "$tmp" || return 1
+        if [[ -z $mode && -f $target ]]; then
+            chmod --reference="$target" "$tmp" || return 1
+        elif [[ -n $mode ]]; then
+            chmod "$mode" "$tmp" || return 1
+        fi
+        mv -fT -- "$tmp" "$target" || return 1
+    } always {
+        [[ ! -e $tmp ]] || rm -f -- "$tmp"
+    }
+}
+
+# Edit only the top-level Java setting. Mask JSONC comments for parsing while
+# keeping the original character offsets, comments and unrelated values.
+function _coc_settings() {
+    command python3 - "$@" <<'PY'
+import json
+import re
+import sys
+
+java, filename = sys.argv[1:]
+with open(filename, encoding="utf-8-sig", newline="") as source:
+    text = source.read()
+string = r'"(?:[^"\\]|\\.)*"'
+
+def mask(match):
+    token = match.group()
+    return token if token.startswith('"') else " " * len(token)
+
+uncommented = re.sub(string + r'|//[^\r\n]*|/\*.*?\*/', mask, text, flags=re.S)
+# Leave commas immediately after an opening bracket for the decoder to reject.
+clean = re.sub(string + r'|[{\[]\s*,|,(?=\s*[}\]])',
+               lambda m: " " if m.group() == "," else m.group(), uncommented)
+decoder = json.JSONDecoder(parse_constant=lambda value: sys.exit("Invalid JSON constant: " + value))
+if not isinstance(decoder.decode(clean), dict):
+    sys.exit("Expected a CoC settings object")
+
+space = re.compile(r'\s*')
+
+def skip_space(pos):
+    return space.match(uncommented, pos).end()
+
+start = clean.index("{") + 1
+pos = skip_space(start)
+edits = []
+last_comma = None
+kept = 0
+while clean[pos] != "}":
+    key, end = decoder.raw_decode(clean, pos)
+    colon = skip_space(end)
+    _, end = decoder.raw_decode(clean, skip_space(colon + 1))
+    after = skip_space(end)
+    comma = after if uncommented[after] == "," else None
+    if key == "xml.java.home":
+        edits.append((pos, end))
+        if comma is not None:
+            edits.append((comma, comma + 1))
+        elif last_comma is not None:
+            edits.append((last_comma, last_comma + 1))
+    else:
+        kept += 1
+        last_comma = comma
+    pos = skip_space(comma + 1) if comma is not None else after
+
+for left, right in sorted(edits, reverse=True):
+    text = text[:left] + text[right:]
+if java:
+    entry = '"xml.java.home": ' + json.dumps(java) + ("," if kept else "")
+    text = text[:start] + entry + text[start:]
+sys.stdout.buffer.write(text.encode("utf-8"))
+PY
 }
 
 function backup_linux_config() {
@@ -326,12 +428,13 @@ function backup_linux_config() {
     [[ -f "${HOME}/.gdbinit" ]] && {
         mkdir -p "${dest_dir}/others" || return 1
         # 把所有 gcc 相关路径替换为统一占位符
-        sed 's|sys\.path\.insert(0, '\''/[^'\'']*gcc[^'\'']*/python'\'')|sys.path.insert(0, '\''__GCC_PYTHON_PATH__'\'')|g' "${HOME}/.gdbinit" > "${dest_dir}/others/.gdbinit" || return 1
+        _write_config "${HOME}/.gdbinit" "${dest_dir}/others/.gdbinit" "" sed \
+            's|sys\.path\.insert(0, '\''/[^'\'']*gcc[^'\'']*/python'\'')|sys.path.insert(0, '\''__GCC_PYTHON_PATH__'\'')|g' || return 1
     }
 
     [[ -f "${HOME}/.vim/coc-settings.json" ]] && {
         mkdir -p "${dest_dir}/vim" || return 1
-        sed '/"xml\.java\.home"/d' "${HOME}/.vim/coc-settings.json" > "${dest_dir}/vim/coc-settings.json" || return 1
+        _write_config "${HOME}/.vim/coc-settings.json" "${dest_dir}/vim/coc-settings.json" "" _coc_settings "" || return 1
     }
     [[ -f "${HOME}/.vim/vimrc" ]] && { mkdir -p "${dest_dir}/vim" || return 1; cp -aTf "${HOME}/.vim/vimrc" "${dest_dir}/vim/vimrc" || return 1; }
     [[ -d "${HOME}/.vim/.c_cpp" ]] && { mkdir -p "${dest_dir}/vim" || return 1; cp -af "${HOME}/.vim/.c_cpp" "${dest_dir}/vim/" || return 1; }
@@ -368,34 +471,26 @@ function restore_linux_config() {
     [[ ! -d "${src_dir}" ]] && { echo "ERROR：${src_dir} does not exist" >&2; return 1 }
 
     [[ -f "${src_dir}/others/.gdbinit" ]] && {
-        local gcc_python_path
-        gcc_python_path=$(_find_gcc_python_path)
-        if [[ -n "${gcc_python_path}" ]]; then
-            sed "s|__GCC_PYTHON_PATH__|${gcc_python_path}|g" "${src_dir}/others/.gdbinit" > "${HOME}/.gdbinit" || return 1
+        local gcc_python_path gdb_source="${src_dir}/others/.gdbinit"
+        if [[ "$(< "$gdb_source")" != *__GCC_PYTHON_PATH__* ]]; then
+            _write_config "$gdb_source" "${HOME}/.gdbinit" "" cat -- || return 1
+        elif gcc_python_path=$(_find_gcc_python_path); then
+            _write_config "$gdb_source" "${HOME}/.gdbinit" "" sed "s|__GCC_PYTHON_PATH__|${gcc_python_path}|g" || return 1
         else
-            cp -af "${src_dir}/others/.gdbinit" "${HOME}/" || return 1
+            _write_config "$gdb_source" "${HOME}/.gdbinit" "" cat -- || return 1
             echo "Warning: Could not find GCC python path, using default .gdbinit" >&2
         fi
     }
 
     [[ -f "${src_dir}/vim/coc-settings.json" ]] && {
         mkdir -p "${HOME}/.vim" || return 1
-        local target_file="${HOME}/.vim/coc-settings.json" jdk_home
+        local target_file="${HOME}/.vim/coc-settings.json" jdk_home=""
         local src_file="${src_dir}/vim/coc-settings.json"
 
         if ! _check_java_version; then
-            jdk_home=$(_find_latest_jdk)
-            if [[ -n "$jdk_home" ]]; then
-                sed 's#"inlayHint.enable": true,#&\n   "xml.java.home": "'"$jdk_home"'",#' \
-                    "$src_file" > "$target_file" || return 1
-            else
-                cp -af "$src_file" "$target_file" || return 1
-            fi
-        else
-            cp -af "$src_file" "$target_file" || return 1
+            jdk_home=$(_find_latest_jdk --compatible) || jdk_home=""
         fi
-
-        chmod 644 "$target_file" || return 1
+        _write_config "$src_file" "$target_file" 644 _coc_settings "$jdk_home" || return 1
     }
 
     [[ -f "${src_dir}/vim/vimrc" ]] && { mkdir -p "${HOME}/.vim" || return 1; cp -aTf "${src_dir}/vim/vimrc" "${HOME}/.vim/vimrc" || return 1; }
