@@ -20,7 +20,9 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         self.source = self.root / "source"
         self.origin = self.root / "origin.git"
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        self.env.update(GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+        git_home = self.root / "git-home"
+        git_home.mkdir()
+        self.env.update(HOME=str(git_home), XDG_CONFIG_HOME=str(git_home / ".config"), GIT_CONFIG_NOSYSTEM="1",
                         GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", LC_ALL="C",
                         GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
                         GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
@@ -46,6 +48,13 @@ class UpdateCodexSkillsTests(unittest.TestCase):
 
     def update(self, message="", **env):
         return self.invoke("update_codex_skills", message, **env)
+
+    def test_url_rewrite_is_local_without_git_config_global(self):
+        self.env.pop("GIT_CONFIG_GLOBAL", None)
+        self.assertEqual(self.git(self.root, "ls-remote", "--get-url", REMOTE).decode().strip(),
+                         self.origin.as_uri())
+        for name in ("HOME", "XDG_CONFIG_HOME"):
+            self.assertIn(self.root, Path(self.env[name]).parents)
 
     def assert_upload_refused(self, reason):
         (self.skills / "untracked").touch()

@@ -59,22 +59,21 @@ function _prepend_package_paths() {
     emulate -L zsh
     setopt extended_glob
     unsetopt multibyte  # Count bytes, including for non-ASCII package paths.
-    local variable subdir prefix value previous=""
+    local variable subdir value previous=""
+    local -a prefixes=("${(@)argv:#*:*}")
     local -a candidates libraries additions existing
+    (( ${#prefixes} )) || return 0
     for variable subdir in PATH bin LIBRARY_PATH lib LD_LIBRARY_PATH lib \
                            XDG_DATA_DIRS share C_INCLUDE_PATH include CPLUS_INCLUDE_PATH include; do
         if [[ $subdir != "$previous" ]]; then
             previous=$subdir
-            candidates=()
-            for prefix in "$@"; do
-                [[ $prefix != *:* && -d "$prefix/$subdir" ]] || continue
-                if [[ $subdir == lib ]]; then
-                    # Most Node lib directories contain only JavaScript. Stop at the first native library.
-                    libraries=("$prefix"/lib/*.(a|so|so.<->(.<->)#)(-.NY1))
-                    (( ${#libraries} )) || continue
-                fi
-                candidates+=("$prefix/$subdir")
-            done
+            # Expand one glob per prefix in input order. Y1 stops at the first native library per package.
+            if [[ $subdir == lib ]]; then
+                libraries=(${^prefixes}/lib/*.(a|so|so.<->(.<->)#)(-.NY1))
+                candidates=("${(@)libraries:h}")
+            else
+                candidates=(${^prefixes}/$subdir(-/N))
+            fi
         fi
         (( ${#candidates} )) || continue
         value=${(P)variable-}
@@ -285,11 +284,11 @@ function _find_latest_jdk() {
         # Only real directories get priority. Keep symlinks in normal alias order.
         preferred=(/usr/lib/jvm/*latest*(/N))
     else
-        local latest_dir
-        latest_dir=$(find /usr/lib/jvm -maxdepth 1 -type d -name '*latest*' 2>/dev/null | head -1)
-        if [[ -n "$latest_dir" ]]; then
-            readlink -f "$latest_dir" 2>/dev/null || print -r -- "$latest_dir"
-            return 0
+        # Preserve the first real match in directory order, including hidden directories.
+        preferred=(/usr/lib/jvm/*latest*(/NDY1))
+        if (( ${#preferred} )); then
+            print -r -- "${preferred[1]:P}"
+            return
         fi
     fi
 

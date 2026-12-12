@@ -9,8 +9,8 @@ PLUGIN_DIR="${0:h}"
 setopt localoptions glob extended_glob bare_glob_qual
 unsetopt nounset errexit errreturn ksharrays ignorebraces shwordsplit markdirs
 local script dir p OS_PATH
-for script in "${PLUGIN_DIR}"/function/*.zsh(.N); do
-    source "${script}"
+for script in "${PLUGIN_DIR}"/function/*.zsh(-.N); do
+    source "${script}" || return 1
 done
 
 # Initialize some envs
@@ -197,7 +197,7 @@ if command -v perl > /dev/null 2>&1; then
     add_to_env_var "PERL5LIB" "${HOME}/.local/perl5/lib/perl5"
     add_to_env_var "PERL_LOCAL_LIB_ROOT" "${HOME}/.local/perl5"
     PERL_MB_OPT="--install_base \"${HOME}/.local/perl5\""; export PERL_MB_OPT;
-    PERL_MM_OPT="INSTALL_BASE=${HOME}/.local/perl5"; export PERL_MM_OPT;
+    export PERL_MM_OPT="INSTALL_BASE=${(qqq)HOME}/.local/perl5"
     alias cpanm='cpanm --local-lib="$HOME/.local/perl5"'
     alias pldb="perl -Mdiagnostics"
 fi
@@ -301,8 +301,7 @@ if [ -d "${BOSIOS}" ]; then
         # 获取所有版本目录，按版本号排序，取最新的
         for dir in "${NVM_DIR}"/versions/node/*(-/NnOn); do
             [[ -f "$dir/bin/node" && -x "$dir/bin/node" ]] || continue
-            NODE_PATH="$dir"
-            add_to_multiple_env_vars "${NODE_PATH}"
+            add_to_multiple_env_vars "$dir"
             break
         done
     fi

@@ -1,4 +1,4 @@
-"""Compare root discovery: python3 tests/benchmark_root.py OLD_FILE NEW_FILE."""
+"""Compare root discovery: python3 tests/function/benchmark_root.py OLD_FILE NEW_FILE."""
 
 from pathlib import Path
 import platform

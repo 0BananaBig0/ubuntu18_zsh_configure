@@ -105,11 +105,13 @@ If installation or cache verification fails, they restore the previous files
 and remove newly added fonts. If restoration fails, the error reports where
 the recovery copies remain.
 
-Run the regression checks from the repository root with Zsh and Python 3.
+The test tree mirrors the source tree. `tests/test_plugin.py` covers the plugin
+entry point. Tests for scripts in `function/` and the root discovery benchmark
+live in `tests/function/`. Run the full suite from the repository root with
+Zsh and Python 3.
 
 ```sh
 python3 -B -m unittest discover -s tests
-python3 -B -m unittest discover -s tests/function
 for file in *.zsh function/*.zsh; do zsh -n "$file" || exit 1; done
 ```
 
@@ -151,7 +153,7 @@ these optimizations:
 
 ```sh
 git show 9ff9f1e:function/function.zsh > /tmp/zinit-original-functions.zsh
-python3 tests/benchmark_root.py /tmp/zinit-original-functions.zsh function/function.zsh
+python3 tests/function/benchmark_root.py /tmp/zinit-original-functions.zsh function/function.zsh
 ```
 
 The benchmark uses depths of 5, 25, and 100 directory levels, with 20 lookups

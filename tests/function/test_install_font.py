@@ -1,4 +1,4 @@
-"""Offline font installation checks: python3 tests/test_install_font.py."""
+"""Offline font installation checks: python3 tests/function/test_install_font.py."""
 
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import unittest
 import zipfile
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "function/install_font.zsh"
+SOURCE = Path(__file__).resolve().parents[2] / "function/install_font.zsh"
 
 
 class FontTests(unittest.TestCase):

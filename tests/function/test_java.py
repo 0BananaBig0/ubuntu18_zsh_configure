@@ -1,4 +1,4 @@
-"""Check Java matching with local fixtures: python3 tests/test_java.py."""
+"""Check Java matching with local fixtures: python3 tests/function/test_java.py."""
 
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 
-FUNCTIONS = Path(__file__).resolve().parents[1] / "function/function.zsh"
+FUNCTIONS = Path(__file__).resolve().parents[2] / "function/function.zsh"
 
 
 class JavaTests(unittest.TestCase):
@@ -113,6 +113,16 @@ class JavaTests(unittest.TestCase):
         self.java(self.jvm / "java-21", 'openjdk version "21.0.7"')
         self.assertEqual(self.run_function("_find_latest_jdk"), str(latest))
 
+    def test_latest_directory_keeps_embedded_newline(self):
+        latest = self.jvm / "java-latest\nedition"
+        latest.mkdir(parents=True)
+        self.assertEqual(self.run_function("_find_latest_jdk"), str(latest))
+
+    def test_latest_directory_lookup_needs_no_external_commands(self):
+        latest = self.jvm / ".java-latest"
+        latest.mkdir(parents=True)
+        self.assertEqual(self.run_function('PATH=""; _find_latest_jdk'), str(latest))
+
     def test_restore_uses_only_compatible_jdks_even_for_latest(self):
         saved = self.root / "backup/vim/coc-settings.json"
         saved.parent.mkdir(parents=True)
@@ -140,8 +150,7 @@ class JavaTests(unittest.TestCase):
         self.java(self.jvm / "a-latest", 'openjdk version "1.8.0_452"')
         self.java(self.jvm / "b-latest", 'openjdk version "11"')
         self.java(self.jvm / "java-21", 'openjdk version "21"')
-        code = 'find() { print -r -- "$1/a-latest"; }; _find_latest_jdk --compatible'
-        self.assertEqual(self.run_function(code), str(self.jvm / "b-latest"))
+        self.assertEqual(self.run_function("_find_latest_jdk --compatible"), str(self.jvm / "b-latest"))
         self.assertFalse((self.jvm / "java-21/invocations").exists())
 
     def test_compatible_latest_avoids_ordinary_jvm_launches(self):

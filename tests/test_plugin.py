@@ -1,28 +1,24 @@
 """Run with python3 tests/test_plugin.py; requires Zsh, no Python packages."""
 
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
 import unittest
 
 
+if __package__:
+    from .function.test_function import FUNCTIONS, ZshTestCase
+else:
+    from function.test_function import FUNCTIONS, ZshTestCase
+
+
 REPO = Path(__file__).resolve().parents[1]
-FUNCTIONS = REPO / "function/function.zsh"
 PLUGIN = REPO / "ubuntu18_zsh_configure.plugin.zsh"
 
 
-class PluginTests(unittest.TestCase):
-    def run_zsh(self, code, *args, cwd=None):
-        result = subprocess.run(
-            ["zsh", "-f", "-c", 'source "$1"; shift; ' + code,
-             "plugin-test", str(FUNCTIONS), *map(str, args)],
-            cwd=cwd, capture_output=True, text=True, timeout=5,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
-        self.assertEqual(result.stderr, "")
-        return result.stdout.strip()
-
+class PluginTests(ZshTestCase):
     def startup_sections(self, only=None):
         # Execute actual optional-installation blocks, redirecting their paths
         # into a temporary layout rather than sourcing personal startup files.
@@ -62,122 +58,32 @@ class PluginTests(unittest.TestCase):
             '''], cwd=root, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_duplicate_path_is_unchanged_and_exported(self):
-        output = self.run_zsh('''
-            PLUGIN_TEST_ENV=/usr/bin
-            repeat 1000 { add_to_env_var PLUGIN_TEST_ENV /usr/bin || exit; }
-            command zsh -f -c 'print -r -- "$PLUGIN_TEST_ENV"'
-        ''')
-        self.assertEqual(output, "/usr/bin")
-
-    def test_path_order_and_literal_matching(self):
-        with tempfile.TemporaryDirectory(prefix="zinit paths ") as scratch:
+    def test_startup_loads_linked_helpers_and_propagates_source_errors(self):
+        with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            for name in ("a", "b", "a*", "ab"):
-                (root / name).mkdir()
-            output = self.run_zsh('''
-                PLUGIN_TEST_ENV="$1/a"
-                add_to_env_var PLUGIN_TEST_ENV "$1/b" 后 || exit
-                add_to_env_var PLUGIN_TEST_ENV "$1/ab" 前 || exit
-                add_to_env_var PLUGIN_TEST_ENV "$1/a*" before || exit
-                print -r -- "$PLUGIN_TEST_ENV"
-            ''', root)
-            self.assertEqual(output, ":".join(str(root / n) for n in ("a*", "ab", "a", "b")))
-
-    def test_path_helper_does_not_shadow_target_names(self):
-        for name in ("current_value", "position", "new_path", "var_name"):
-            with self.subTest(name=name):
-                output = self.run_zsh('''
-                    typeset "$1=/usr/bin"
-                    add_to_env_var "$1" /tmp after || exit 1
-                    add_to_env_var "$1" /tmp before || exit 2
-                    command zsh -fc 'print -r -- "${(P)1-unset}"' child "$1"
-                ''', name)
-                self.assertEqual(output, "/usr/bin:/tmp")
-
-    def test_invalid_position_does_not_change_empty_variable(self):
-        self.run_zsh('''
-            unset PLUGIN_TEST_ENV
-            add_to_env_var PLUGIN_TEST_ENV /usr/bin invalid && exit 1
-            [[ -z ${PLUGIN_TEST_ENV+x} ]]
-        ''')
-
-    def test_missing_directory_does_not_change_variable(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            self.run_zsh('''
-                PLUGIN_TEST_ENV=/usr/bin
-                add_to_env_var PLUGIN_TEST_ENV "$1/missing" && exit 1
-                [[ $PLUGIN_TEST_ENV == /usr/bin ]]
-            ''', scratch)
-
-    def test_colon_in_directory_cannot_split_path_entries(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            prefix = Path(scratch) / "tool:relative"
-            (prefix / "bin").mkdir(parents=True)
-            self.run_zsh('''
-                original=$PATH
-                add_to_env_var PATH "$1" && exit 1
-                [[ $PATH == "$original" ]] || exit 2
-                add_to_multiple_env_vars "$1" && exit 3
-                [[ $PATH == "$original" ]]
-            ''', prefix)
-
-    def test_partial_prefix_under_errexit(self):
-        for directory in ("bin", "include"):
-            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as scratch:
-                (Path(scratch) / directory).mkdir()
-                self.run_zsh('''
-                    setopt errexit nounset
-                    unset C_INCLUDE_PATH CPLUS_INCLUDE_PATH
-                    original=$PATH
-                    add_to_multiple_env_vars "$1" after
-                    if [[ -d "$1/bin" ]]; then
-                        [[ $PATH == "$original:$1/bin" && -z ${C_INCLUDE_PATH+x} ]]
-                    else
-                        [[ $PATH == "$original" && $C_INCLUDE_PATH == "$1/include" &&
-                           $CPLUS_INCLUDE_PATH == "$1/include" ]]
-                    fi
-                    add_to_multiple_env_vars "$1" invalid && exit 1
-                    exit 0
-                ''', scratch)
-
-    def test_empty_prefix_still_rejects_invalid_position(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            self.run_zsh('! add_to_multiple_env_vars "$1" invalid', scratch)
-
-    def test_root_discovery_needs_no_external_commands(self):
-        with tempfile.TemporaryDirectory(prefix="zinit root ") as scratch:
-            root = Path(scratch)
-            (root / ".root").touch()
-            nested = root / "a/b/c"
-            nested.mkdir(parents=True)
-            output = self.run_zsh('PATH=""; dirname() { print -r -- /; }; find_root_path', cwd=nested)
-            self.assertEqual(output, str(root))
-            (root / "a/.git").write_text("gitdir: elsewhere\n")
-            self.assertEqual(self.run_zsh("find_root_path", cwd=nested), str(root / "a"))
-
-    def test_root_discovery_preserves_pattern(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            (Path(scratch) / ".root").touch()
-            result = self.run_zsh('pattern=original; find_root_path >/dev/null; print -r -- "$pattern"', cwd=scratch)
-            self.assertEqual(result, "original")
-
-    def test_helpers_tolerate_unset_variables(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            (Path(scratch) / ".root").touch()
-            result = self.run_zsh('''
-                unset SUDO_USER PLUGIN_TEST_ENV
-                setopt nounset errexit
-                add_to_env_var PLUGIN_TEST_ENV "$PWD"
-                find_root_path
-                print -r -- "$PLUGIN_TEST_ENV"
-            ''', cwd=scratch)
-            self.assertEqual(result.splitlines(), [scratch, scratch])
+            helpers = root / "function"
+            helpers.mkdir()
+            for script in FUNCTIONS.parent.glob("*.zsh"):
+                (helpers / script.name).symlink_to(script)
+            shutil.copyfile(PLUGIN, root / PLUGIN.name)
+            for failure in (False, True):
+                with self.subTest(failure=failure):
+                    if failure:
+                        (helpers / "failed.zsh").write_text("return 1\n")
+                    result = subprocess.run(
+                        ["zsh", "-fc", 'source "$1" || exit 1; whence -w configure update_codex_skills',
+                         "plugin-test", str(root / PLUGIN.name)], cwd=root, capture_output=True,
+                        env={"HOME": scratch, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"},
+                        text=True, timeout=5)
+                    self.assertEqual(result.returncode, int(failure), result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    if not failure:
+                        self.assertIn("configure: function", result.stdout)
 
     def test_startup_keeps_spaced_home_with_word_splitting(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            home = root / "My Home"
+            home = root / "用户's home"
             (home / ".Qt6").mkdir(parents=True)
             result = subprocess.run(["zsh", "-fc", '''
                 go() { :; }
@@ -186,10 +92,12 @@ class PluginTests(unittest.TestCase):
                 setopt shwordsplit
                 source "$1" || exit 1
                 [[ -o shwordsplit && $Qt6_DIR == "$HOME/.Qt6" ]] || exit 2
+                print -r -- "$PERL_MM_OPT"
             ''', "plugin-test", str(PLUGIN)], cwd=root, capture_output=True, text=True, timeout=5,
-                env={"HOME": str(home), "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"})
+                env={"HOME": str(home), "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE", "LC_ALL": "C"})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, "")
+            self.assertEqual(shlex.split(result.stdout), [f"INSTALL_BASE={home}/.local/perl5"])
             for name in (".local/.go", ".local/perl5", ".rbenv/bin"):
                 self.assertTrue((home / name).is_dir())
             self.assertEqual(list(root.iterdir()), [home])
@@ -324,26 +232,6 @@ class PluginTests(unittest.TestCase):
                     if preset:
                         self.assertFalse((Path(scratch) / "scanned").exists())
 
-    def test_root_fallback_returns_current_directory_and_failure(self):
-        output = self.run_zsh('''
-            cd / || exit
-            result=$(find_root_path 2>/dev/null)
-            [[ $? == 1 && $result == / ]]
-            print -r -- "$result"
-        ''')
-        self.assertEqual(output, "/")
-
-    def test_root_paths_keep_literal_backslashes(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            project = Path(scratch) / r"project\test"
-            project.mkdir()
-            with self.subTest(marker=False):
-                output = self.run_zsh('HOME=$PWD:h; find_root_path 2>/dev/null; [[ $? == 1 ]]', cwd=project)
-                self.assertEqual(output, str(project))
-            (project / ".root").touch()
-            with self.subTest(marker=True):
-                self.assertEqual(self.run_zsh("find_root_path", cwd=project), str(project))
-
     def test_wsl_preserves_display_and_fills_missing_defaults(self):
         section = self.startup_sections(only="# Support wsl2 gui applications\n")
         remote = "192.0.2.1 1234 192.0.2.2 22"
@@ -437,12 +325,17 @@ class PluginTests(unittest.TestCase):
             (versions / "v23/bin").mkdir(parents=True)
             (versions / "v23/bin/node").touch(mode=0o644)
             (versions / "v24").mkdir()
-            output = self.run_zsh(
-                'TEST_PREFIX="$1"; setopt extended_glob\n' + self.startup_sections(only="# Set env for eda-rocky8\n")
-                + '\n[[ ":$PATH:" == *":$NODE_PATH/bin:"* ]] || exit 1\nprint -r -- "$NODE_PATH"',
-                root,
-            )
-            self.assertEqual(output, str(versions / "v22.12.0"))
+            for preset in ("", "/custom modules:/shared"):
+                with self.subTest(preset=preset):
+                    output = self.run_zsh('''
+                        TEST_PREFIX="$1"; setopt extended_glob
+                        unset NODE_PATH
+                        [[ -z "$2" ]] || export NODE_PATH="$2"
+                    ''' + self.startup_sections(only="# Set env for eda-rocky8\n") + '''
+                        whence -p node
+                        print -r -- "${NODE_PATH-unset}"
+                    ''', root, preset)
+                    self.assertEqual(output.splitlines(), [str(versions / "v22.12.0/bin/node"), preset or "unset"])
 
     def test_package_paths_are_batched_with_existing_precedence(self):
         section = self.startup_sections(only="# Set env for eda-rocky8\n")
@@ -493,35 +386,6 @@ class PluginTests(unittest.TestCase):
             order = ("a10", "a2", "@scope/a10", "@scope/a2")
             self.assertEqual(result.split(":"), [str(modules / n / "include") for n in order])
 
-    def test_package_libraries_skip_javascript_only_directories(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
-            for name, file in (("a", "liba.a"), ("b", "libb.so.1.2"), ("c", "index.js"),
-                               ("d", "parser.so.js"), ("e", "parser.so.1.js")):
-                (root / name / "lib").mkdir(parents=True)
-                (root / name / "lib" / file).touch()
-            result = self.run_zsh('''
-                unset LIBRARY_PATH LD_LIBRARY_PATH
-                _prepend_package_paths "$1"/*(-/NOn)
-                print -rl -- "$LIBRARY_PATH" "$LD_LIBRARY_PATH"
-            ''', root)
-            self.assertEqual(result.splitlines(), [f"{root}/b/lib:{root}/a/lib"] * 2)
-
-    def test_oversized_package_export_keeps_external_commands_working(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
-            for index in range(600):
-                (root / ("p" * 200 + str(index)) / "lib").mkdir(parents=True)
-                (root / ("p" * 200 + str(index)) / "lib/libexample.so").touch()
-            result = self.run_zsh('''
-                export LIBRARY_PATH=initial LD_LIBRARY_PATH=initial
-                _prepend_package_paths "$1"/*(-/NOn) 2>"$1/warnings"
-                /usr/bin/true || exit 1
-                print -rl -- "$LIBRARY_PATH" "$LD_LIBRARY_PATH"
-            ''', root)
-            self.assertEqual(result.splitlines(), ["initial", "initial"])
-            self.assertIn("LIBRARY_PATH", (root / "warnings").read_text())
-
     def test_populated_startup_sections_keep_tools_without_duplicate_paths(self):
         with tempfile.TemporaryDirectory(prefix="zinit tools ") as scratch:
             root = Path(scratch)
@@ -566,14 +430,12 @@ class PluginTests(unittest.TestCase):
                 link.symlink_to(target, target_is_directory=True)
             output = self.run_zsh(
                 'TEST_PREFIX="$1"; setopt extended_glob\n' + self.startup_sections()
-                + '\nprint -r -- "$PATH"\nprint -r -- "$NODE_PATH"', root,
-            ).splitlines()
-            self.assertEqual(len(output), 2, "Node installation was not selected")
-            entries = output[0].split(":")
+                + '\nprint -r -- "$PATH"', root,
+            )
+            entries = output.split(":")
             for name in (links[0] + "/bin", links[1], links[2], links[4] + "/bin", links[5] + "/bin", links[6] + "/bin"):
                 with self.subTest(directory=name):
                     self.assertIn(str(root / name), entries)
-            self.assertEqual(output[1], str(root / links[6]))
             self.run_zsh(
                 'TEST_PREFIX="$1"; ' + self.startup_sections(only="# Alias pip3\n")
                 + '\n(( $+aliases[pip] ))', root,

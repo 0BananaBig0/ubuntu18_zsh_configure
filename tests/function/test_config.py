@@ -1,4 +1,4 @@
-"""Configuration helpers, tested with isolated paths: python3 tests/test_config.py."""
+"""Configuration helpers, tested with isolated paths: python3 tests/function/test_config.py."""
 
 import ast
 import json
@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-FUNCTIONS = Path(__file__).resolve().parents[1] / "function/function.zsh"
+FUNCTIONS = Path(__file__).resolve().parents[2] / "function/function.zsh"
 
 
 class ConfigTests(unittest.TestCase):
