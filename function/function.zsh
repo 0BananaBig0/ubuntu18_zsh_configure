@@ -97,6 +97,14 @@ function _prepend_package_paths() {
 
 # Personal functions
 function find_root_path() {
+    local REPLY result=0
+    _find_root_path || result=$?
+    print -r -- "$REPLY" || return 1
+    return "$result"
+}
+
+# Pass the directory without command substitution, which strips trailing newlines.
+function _find_root_path() {
     # Step 1: Define an array of root patterns
     local root_patterns=(".git" ".hg" ".projections.json" ".project" ".svn" ".root" ".vscode" "SConstruct")
     local current_path="$PWD" pattern
@@ -106,7 +114,7 @@ function find_root_path() {
         for pattern in "${root_patterns[@]}"; do
             # Check if the pattern exists as a file or directory
             if [[ -e "$current_path/$pattern" ]]; then
-                print -r -- "$current_path"
+                REPLY="$current_path"
                 return 0
             fi
         done
@@ -115,7 +123,7 @@ function find_root_path() {
     done
 
     # Step 3: If no match, return the current path and echo a message
-    print -r -- "$PWD"
+    REPLY="$PWD"
     echo "Warning: You had better create a root-pattern file like .git in your project." >&2
     return 1
 }
@@ -154,7 +162,7 @@ function check_and_copy_file() {
 function configure() {
     emulate -L zsh
     local action="$1"
-    local workspace_path file
+    local REPLY workspace_path file
     local -a files
     case "$action" in
         clang)
@@ -181,8 +189,8 @@ function configure() {
             ;;
     esac
 
-    # find_root_path 在未找到项目标记时仍输出当前目录，保留这个回退行为
-    workspace_path=$(find_root_path)
+    _find_root_path || :  # No marker still selects the current directory.
+    workspace_path="$REPLY"
     [[ -d "$workspace_path" ]] || return 1
     for file in "${files[@]}"; do
         check_and_copy_file "$workspace_path" "$file" || return 1
@@ -272,7 +280,11 @@ function _java_version_string() {
 function _find_latest_jdk() {
     emulate -L zsh
     [[ -d /usr/lib/jvm ]] || return 1
-    if [[ $1 != --compatible ]]; then
+    local -a preferred
+    if [[ $1 == --compatible ]]; then
+        # Only real directories get priority. Keep symlinks in normal alias order.
+        preferred=(/usr/lib/jvm/*latest*(/N))
+    else
         local latest_dir
         latest_dir=$(find /usr/lib/jvm -maxdepth 1 -type d -name '*latest*' 2>/dev/null | head -1)
         if [[ -n "$latest_dir" ]]; then
@@ -283,7 +295,7 @@ function _find_latest_jdk() {
 
     local d java_bin canonical_java output ver best_ver
     local -A cached_versions homes_by_version
-    for d in /usr/lib/jvm/*(N); do
+    for d in "${preferred[@]}" /usr/lib/jvm/*(N); do
         java_bin="$d/bin/java"
         [[ -x "$java_bin" ]] || java_bin="$d/jre/bin/java"
         [[ -x "$java_bin" ]] || continue
@@ -309,8 +321,14 @@ function _find_latest_jdk() {
     done
 
     (( ${#homes_by_version} )) || return 1
+    if (( ${#homes_by_version} == 1 )); then
+        print -r -- "${(@v)homes_by_version}"
+        return
+    fi
     # 保留 sort -V 的比较规则，所有版本只排序一次
-    best_ver=$(print -rl -- "${(@k)homes_by_version}" | sort -V | tail -1)
+    setopt pipefail
+    best_ver=$(print -rl -- "${(@k)homes_by_version}" | sort -V | tail -1) || return 2
+    [[ -n $best_ver && -n ${homes_by_version[$best_ver]-} ]] || return 2
     print -r -- "${homes_by_version[$best_ver]}"
 }
 
@@ -428,8 +446,9 @@ function backup_linux_config() {
     [[ -f "${HOME}/.gdbinit" ]] && {
         mkdir -p "${dest_dir}/others" || return 1
         # 把所有 gcc 相关路径替换为统一占位符
-        _write_config "${HOME}/.gdbinit" "${dest_dir}/others/.gdbinit" "" sed \
-            's|sys\.path\.insert(0, '\''/[^'\'']*gcc[^'\'']*/python'\'')|sys.path.insert(0, '\''__GCC_PYTHON_PATH__'\'')|g' || return 1
+        local path_chars="([^'\\\\]|\\\\.)*"
+        _write_config "${HOME}/.gdbinit" "${dest_dir}/others/.gdbinit" "" sed -E \
+            "s#sys\.path\.insert\(0, '/${path_chars}gcc${path_chars}/python'\)#sys.path.insert(0, '__GCC_PYTHON_PATH__')#g" || return 1
     }
 
     [[ -f "${HOME}/.vim/coc-settings.json" ]] && {
@@ -455,12 +474,12 @@ function _find_gcc_python_path() {
         print -r -- "${printer_path%/libstdcxx/v6/printers.py}"
         return 0
     done
-    printer_path=$(find /usr/share -path '*/libstdcxx/v6/printers.py' 2>/dev/null | head -1)
+    printer_path=$(find /usr/share -path '*/libstdcxx/v6/printers.py' -print -quit 2>/dev/null)
     if [[ -n "$printer_path" ]]; then
         print -r -- "${printer_path%/libstdcxx/v6/printers.py}"
         return 0
     fi
-    fallback_path=$(find /usr/share -maxdepth 4 -type d -name 'python' -path '*/gcc*' 2>/dev/null | head -1)
+    fallback_path=$(find /usr/share -maxdepth 4 -type d -name 'python' -path '*/gcc*' -print -quit 2>/dev/null)
     [[ -n "$fallback_path" ]] || return 1
     print -r -- "$fallback_path"
 }
@@ -475,7 +494,15 @@ function restore_linux_config() {
         if [[ "$(< "$gdb_source")" != *__GCC_PYTHON_PATH__* ]]; then
             _write_config "$gdb_source" "${HOME}/.gdbinit" "" cat -- || return 1
         elif gcc_python_path=$(_find_gcc_python_path); then
-            _write_config "$gdb_source" "${HOME}/.gdbinit" "" sed "s|__GCC_PYTHON_PATH__|${gcc_python_path}|g" || return 1
+            # Escape the Python string first, then the sed replacement.
+            local literal=${gcc_python_path//\\/\\\\}
+            literal=${literal//\'/\\\'}
+            literal=${literal//$'\n'/\\n}
+            literal=${literal//$'\r'/\\r}
+            literal=${literal//\\/\\\\}
+            literal=${literal//&/\\&}
+            literal=${literal//\|/\\|}
+            _write_config "$gdb_source" "${HOME}/.gdbinit" "" sed "s|__GCC_PYTHON_PATH__|$literal|g" || return 1
         else
             _write_config "$gdb_source" "${HOME}/.gdbinit" "" cat -- || return 1
             echo "Warning: Could not find GCC python path, using default .gdbinit" >&2
@@ -488,7 +515,11 @@ function restore_linux_config() {
         local src_file="${src_dir}/vim/coc-settings.json"
 
         if ! _check_java_version; then
-            jdk_home=$(_find_latest_jdk --compatible) || jdk_home=""
+            jdk_home=$(_find_latest_jdk --compatible) || {
+                # No suitable JVM is optional. A failed version comparison is not.
+                (( $? == 1 )) || return 1
+                jdk_home=""
+            }
         fi
         _write_config "$src_file" "$target_file" 644 _coc_settings "$jdk_home" || return 1
     }

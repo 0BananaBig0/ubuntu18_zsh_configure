@@ -1,5 +1,6 @@
 """Configuration helpers, tested with isolated paths: python3 tests/test_config.py."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -177,6 +178,20 @@ class ConfigTests(unittest.TestCase):
         src.write_text("sys.path.insert(0, '__GCC_PYTHON_PATH__')\n")
         self.run_zsh(code, self.backup)
         self.assertEqual((self.home / ".gdbinit").read_text(), "sys.path.insert(0, '/gcc/python')\n")
+
+    def test_gcc_path_round_trip_keeps_python_and_sed_metacharacters(self):
+        stored = self.backup / "others/.gdbinit"
+        template = "sys.path.insert(0, '__GCC_PYTHON_PATH__')\n"
+        for name in ("gcc-A&B", "gcc-A|B", "gcc-joe's", r"gcc-A\tools", "gcc-A\nB"):
+            with self.subTest(name=name):
+                self.write(stored, template)
+                printer = self.write(self.share / name / "python/libstdcxx/v6/printers.py", "")
+                self.run_zsh('restore_linux_config "$1"', self.backup)
+                printer.unlink()
+                statement = ast.parse((self.home / ".gdbinit").read_text()).body[0]
+                self.assertEqual(ast.literal_eval(statement.value.args[1]), str(printer.parents[2]))
+                self.run_zsh('backup_linux_config "$1"', self.backup)
+                self.assertEqual(stored.read_text(), template)
 
     def test_linux_backup_does_not_hide_an_earlier_copy_failure(self):
         self.write(self.home / ".vim/vimrc", "set number\n")
@@ -371,6 +386,23 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual((workspace / ".vscode/launch.json").read_text(), "{}\n")
 
+    def test_configure_preserves_trailing_newlines_in_root_and_fallback(self):
+        self.write(self.home / ".vim/.c_cpp/.vscode/launch.json", "{}\n")
+        for marked in (True, False):
+            with self.subTest(marked=marked):
+                sibling = self.home / ("marked" if marked else "fallback")
+                sibling.mkdir()
+                project = sibling.with_name(sibling.name + "\n\n")
+                project.mkdir()
+                cwd = project
+                if marked:
+                    (project / ".root").touch()
+                    cwd = project / "src"
+                    cwd.mkdir()
+                self.run_zsh('REPLY=previous; configure vscode && [[ $REPLY == previous ]]', cwd=cwd)
+                self.assertFalse((sibling / ".vscode").exists())
+                self.assertTrue((project / ".vscode/launch.json").is_file())
+
     def test_configure_rejects_invalid_action_without_leaking_state(self):
         self.run_zsh('configure invalid', succeeds=False)
         self.run_zsh('configure invalid >/dev/null 2>&1; [[ -z ${workspace_path+x} ]]')
@@ -399,7 +431,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("__GCC_PYTHON_PATH__", stored.read_text())
 
     def test_gcc_lookup_keeps_nonstandard_and_directory_fallbacks(self):
-        printer = self.write(self.share / "vendor/gcc-custom/python/libstdcxx/v6/printers.py", "# fixture\n")
+        printer = self.write(self.share / "vendor/gcc-A\nB/python/libstdcxx/v6/printers.py", "# fixture\n")
         result = self.run_zsh('_find_gcc_python_path')
         self.assertEqual(result.stdout.strip(), str(printer.parents[2]))
         printer.unlink()

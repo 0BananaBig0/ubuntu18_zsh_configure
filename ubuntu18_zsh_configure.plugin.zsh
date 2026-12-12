@@ -6,8 +6,8 @@ PLUGIN_DIR="${0:h}"
 
 # Keep optional-path failures, unset variables and loop counters local to startup.
 () {
-setopt localoptions extended_glob bare_glob_qual
-unsetopt nounset errexit errreturn ksharrays ignorebraces shwordsplit
+setopt localoptions glob extended_glob bare_glob_qual
+unsetopt nounset errexit errreturn ksharrays ignorebraces shwordsplit markdirs
 local script dir p OS_PATH
 for script in "${PLUGIN_DIR}"/function/*.zsh(.N); do
     source "${script}"
@@ -82,9 +82,23 @@ fi
 
 # Set ROS melodic
 if [[ -f /opt/ros/melodic/setup.zsh && -r /opt/ros/melodic/setup.zsh ]]; then
-    source "/opt/ros/melodic/setup.zsh"
-    export ROS_HOSTNAME=$(hostname -I | awk '{print $1}')
-    export ROS_MASTER_URI=http://${ROS_HOSTNAME}:11311
+    local ros_addresses ros_host ros_authority
+    # Keep setup's defaults local until both the setup and address lookup succeed.
+    if () {
+        local -x ROS_HOSTNAME="${ROS_HOSTNAME-}" ROS_MASTER_URI="${ROS_MASTER_URI-}"
+        source "/opt/ros/melodic/setup.zsh"
+    } && ros_addresses=$(hostname -I); then
+        IFS=$' \t' read -r ros_host _ <<< "$ros_addresses"
+        if [[ $ros_host == <0-255>.<0-255>.<0-255>.<0-255> ]]; then
+            ros_authority="$ros_host"
+        elif [[ $ros_host == *:* ]] && command python3 -IS -c \
+            'import socket, sys; socket.inet_pton(socket.AF_INET6, sys.argv[1])' "$ros_host" 2>/dev/null; then
+            ros_authority="[$ros_host]"
+        fi
+        if [[ -n $ros_authority ]]; then
+            export ROS_HOSTNAME="$ros_host" ROS_MASTER_URI="http://${ros_authority}:11311"
+        fi
+    fi
 fi
 for script in "${HOME}/catkin_ws/devel/setup.zsh" "${HOME}/study_ws/devel/setup.zsh"; do
     if [[ -f "$script" && -r "$script" ]]; then

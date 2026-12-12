@@ -31,6 +31,11 @@ If adding package paths would grow an individual variable beyond 120 KiB,
 startup warns and keeps its previous value. This leaves room below Linux's
 128 KiB per-string limit on systems with 4 KiB pages.
 
+ROS Melodic startup updates `ROS_HOSTNAME` and `ROS_MASTER_URI` together
+after setup succeeds and `hostname -I` returns a usable first address.
+For IPv6, the plugin uses Python 3 to validate the address and brackets it
+in the master URI. If validation fails, the previous settings stay in place.
+
 `clean_vim_undo` sources `~/.vim/vimrc` in headless Vim and deletes regular files
 last modified more than 30 days ago from every configured undo directory. It
 prints the number deleted, keeps newer files, symlinks and subdirectories, and
@@ -122,6 +127,9 @@ returned alias paths. Versions come from `java -version`, retaining update and
 build suffixes for `sort -V`; repeated aliases of one executable are queried
 once per call. `_check_java_version` checks the active Java on `PATH` against
 the existing Java 11 threshold, including legacy `1.8` version syntax.
+During CoC restoration, compatible discovery checks real `latest` directories
+first. A single distinct version needs no sorting. If version comparison
+fails, restoration stops before replacing the CoC settings.
 
 Java checks use local Fedora/Rocky/Ubuntu-style layouts and sample version
 outputs. They do not install packages or run containers.

@@ -142,6 +142,50 @@ class JavaTests(unittest.TestCase):
         self.java(self.jvm / "java-21", 'openjdk version "21"')
         code = 'find() { print -r -- "$1/a-latest"; }; _find_latest_jdk --compatible'
         self.assertEqual(self.run_function(code), str(self.jvm / "b-latest"))
+        self.assertFalse((self.jvm / "java-21/invocations").exists())
+
+    def test_compatible_latest_avoids_ordinary_jvm_launches(self):
+        ordinary = self.jvm / "java-21"
+        latest = self.jvm / "java-latest"
+        self.java(ordinary, 'openjdk version "21"')
+        self.java(latest, 'openjdk version "17"')
+        self.assertEqual(self.run_function("_find_latest_jdk --compatible"), str(latest))
+        self.assertFalse((ordinary / "invocations").exists())
+
+    def test_single_version_keeps_last_alias_without_sorting(self):
+        jdk = self.jvm / "java-21"
+        self.java(jdk, 'openjdk version "21"')
+        alias = self.jvm / "jre"
+        alias.symlink_to(jdk, target_is_directory=True)
+        for option in ("", " --compatible"):
+            with self.subTest(option=option):
+                code = "sort() { return 2; }; tail() { return 2; }; _find_latest_jdk" + option
+                self.assertEqual(self.run_function(code), str(alias))
+
+    def test_version_selection_reports_failed_or_invalid_sort_results(self):
+        self.java(self.jvm / "java-11", 'openjdk version "11"')
+        self.java(self.jvm / "java-21", 'openjdk version "21"')
+        for stub in ("sort() { print 11; return 2; }", "tail() { return 1; }",
+                     "sort() { return 0; }", "tail() { print 99; }"):
+            with self.subTest(stub=stub):
+                self.assertEqual(self.run_function(stub + "; _find_latest_jdk --compatible", 2), "")
+
+    def test_restore_preserves_existing_settings_when_java_sort_fails(self):
+        self.java(self.jvm / "java-11", 'openjdk version "11"')
+        self.java(self.jvm / "java-21", 'openjdk version "21"')
+        saved = self.root / "backup/vim/coc-settings.json"
+        saved.parent.mkdir(parents=True)
+        saved.write_text('{"new":true}')
+        live = self.root / ".vim/coc-settings.json"
+        live.parent.mkdir()
+        live.write_text('{"old":true}')
+        code = 'HOME=' + shlex.quote(str(self.root)) + '''
+            _check_java_version() { return 1; }
+            sort() { return 2; }
+            restore_linux_config "$HOME/backup"
+        '''
+        self.run_function(code, 1)
+        self.assertEqual(live.read_text(), '{"old":true}')
 
     def test_aliases_launch_once_and_keep_last_matching_path(self):
         home = self.jvm / "java-17"

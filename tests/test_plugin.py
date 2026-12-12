@@ -200,7 +200,7 @@ class PluginTests(unittest.TestCase):
             setup.parent.mkdir(parents=True)
             setup.write_text("export CATKIN_SETUP_LOADED=yes\n")
             for options in ("nounset", "errexit", "nounset errexit", "nounset errexit errreturn pipefail",
-                            "nobareglobqual", "nobareglobqual ksharrays", "ignorebraces"):
+                            "nobareglobqual", "nobareglobqual ksharrays", "ignorebraces", "noglob"):
                 with self.subTest(options=options):
                     result = subprocess.run(
                         ["zsh", "-fc", '''
@@ -221,6 +221,28 @@ class PluginTests(unittest.TestCase):
                     self.assertEqual(result.stderr, "")
                     self.assertEqual(result.stdout.splitlines(), [scratch + "/.local/.codex_home/pi", scratch + "/.cargo", "KDE"])
 
+    def test_markdirs_does_not_duplicate_package_paths(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            modules = root / "data/bosios/node_modules"
+            (modules / "pkg/bin").mkdir(parents=True)
+            (modules / "@scope/pkg/include").mkdir(parents=True)
+            script = root / PLUGIN.name
+            (root / "function").symlink_to(FUNCTIONS.parent)
+            script.write_text(PLUGIN.read_text().replace("/data/bosios", str(root / "data/bosios")))
+            result = subprocess.run(["zsh", "-fc", '''
+                setopt markdirs
+                source "$1" || exit 1
+                [[ -o markdirs ]] || exit 2
+                print -rl -- "$PATH" "$C_INCLUDE_PATH"
+            ''', "plugin-test", str(script)], cwd=root, capture_output=True, text=True, timeout=5,
+                env={"HOME": scratch, "PATH": f"{modules}/pkg/bin:/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            path, includes = result.stdout.splitlines()
+            self.assertNotIn("//bin", path)
+            self.assertEqual(path.split(":").count(str(modules / "pkg/bin")), 1)
+            self.assertIn(str(modules / "@scope/pkg/include"), includes.split(":"))
+
     def test_readable_ros_setups_do_not_need_execute_permission(self):
         with tempfile.TemporaryDirectory(prefix="ros paths ") as scratch:
             root = Path(scratch)
@@ -232,6 +254,31 @@ class PluginTests(unittest.TestCase):
             result = self.run_zsh('TEST_PREFIX="$1"; hostname() { print 127.0.0.1; }\n' +
                                   self.startup_sections(only="# Set ROS melodic\n"), root)
             self.assertEqual(result.splitlines(), ["opt/ros/melodic", "home/catkin_ws/devel", "home/study_ws/devel"])
+
+    def test_ros_updates_both_variables_only_on_success(self):
+        section = self.startup_sections(only="# Set ROS melodic\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            setup = Path(scratch) / "opt/ros/melodic/setup.zsh"
+            setup.parent.mkdir(parents=True)
+            for setup_status, address, status, expected in (
+                (1, "192.0.2.1", 0, None),
+                (0, "192.0.2.1", 1, None),
+                (0, "  ", 0, None),
+                (0, "bad-address", 0, None),
+                (0, "  192.0.2.1 192.0.2.2 ", 0, ("192.0.2.1", "http://192.0.2.1:11311")),
+                (0, "2001:db8::1", 0, ("2001:db8::1", "http://[2001:db8::1]:11311")),
+            ):
+                with self.subTest(setup=setup_status, address=address, status=status):
+                    setup.write_text("export ROS_MASTER_URI=temporary ROS_HOSTNAME=temporary\n"
+                                     f"return {setup_status}\n")
+                    result = self.run_zsh('''
+                        TEST_PREFIX="$1" input="$2" rc="$3"
+                        export ROS_HOSTNAME=robot ROS_MASTER_URI=http://robot:11311
+                        hostname() { print -r -- "$input"; return "$rc"; }
+                    ''' + section + '''
+                        command zsh -fc 'print -rl -- "$ROS_HOSTNAME" "$ROS_MASTER_URI"'
+                    ''', scratch, address, status)
+                    self.assertEqual(tuple(result.splitlines()), expected or ("robot", "http://robot:11311"))
 
     def test_background_launchers_keep_argument_boundaries(self):
         with tempfile.TemporaryDirectory(prefix="tool paths ") as scratch:
