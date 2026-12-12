@@ -15,43 +15,25 @@ function _valid_env_position() {
 #   $2: 要添加的路径
 #   $3: 添加位置，可选值 "before" 或 "after"，默认为 "before"
 function add_to_env_var() {
-    local var_name="$1"
-    local new_path="$2"
-    local position="${3:-before}"
-
     # 冒号是路径列表分隔符，不能作为单个路径的一部分。
-    if [[ "$new_path" == *:* || ! -d "$new_path" ]]; then
+    if [[ "$2" == *:* || ! -d "$2" ]]; then
         return 1
     fi
 
-    _valid_env_position "$position" || return 1
-
-    # zsh 原生间接引用方式
-    local current_value="${(P)var_name-}"
+    # 用位置参数保存原值 ($4)，避免局部变量遮蔽调用方指定的变量名。
+    set -- "$1" "$2" "${3:-before}" "${(P)1-}"
+    _valid_env_position "$3" || return 1
 
     # 已存在的路径不重复添加，也不改变已有顺序
-    if [[ ":$current_value:" == *":$new_path:"* ]]; then
-        export "$var_name=$current_value"
-        return 0
+    if [[ ":$4:" == *":$2:"* ]]; then
+        export "$1=$4"
+    elif [[ -z "$4" ]]; then
+        export "$1=$2"
+    elif [[ $3 == (before|前面|前) ]]; then
+        export "$1=$2:$4"
+    else
+        export "$1=$4:$2"
     fi
-
-    # 判断环境变量是否为空
-    if [[ -z "$current_value" ]]; then
-        export "$var_name=$new_path"
-        return 0
-    fi
-
-    # 根据位置添加
-    case "$position" in
-        before|前面|前)
-            export "$var_name=$new_path:$current_value"
-            ;;
-        after|后面|后)
-            export "$var_name=$current_value:$new_path"
-            ;;
-    esac
-
-    return 0
 }
 # 使用示例：
 # add_to_env_var "PATH" "/usr/local/bin" "before"
@@ -272,11 +254,13 @@ function _java_version_string() {
     local -a match mbegin mend
     local banner='^[[:blank:]]*(openjdk|java)[[:blank:]]+(version[[:blank:]]+)?([^[:space:]]+)'
     local release_date='([[:blank:]]+[0-9]{4}-[0-9]{2}-[0-9]{2}([[:blank:]].*)?)?[[:space:]]*$'
+    local build='(-[[:alnum:]]+)?[+][0-9]+(-[[:alnum:]._-]+)?'
+    local suffix="[+]?-[[:alnum:]._-]+|${build}"
     for line in "${(@f)1}"; do
         [[ "$line" =~ "${banner}${release_date}" ]] || continue
         token="${match[3]}"
         [[ "$token" == \"*\" ]] && token="${token[2,-2]}"
-        [[ "$token" =~ '^[0-9]+([._][0-9]+)*([-+][[:alnum:]._-]+)?$' ]] || continue
+        [[ "$token" =~ "^[0-9]+([._][0-9]+)*(${suffix})?$" ]] || continue
         print -r -- "$token"
         return 0
     done
@@ -702,11 +686,15 @@ function is_remote_ssh() {
 }
 
 function restore_stable_configuration() {
-    git config --global user.name ${GIT_AUTHOR_NAME}
-    git config --global user.email ${GIT_AUTHOR_EMAIL}
-    git config --global alias.logline "log --graph --abbrev-commit"
-    git config --global core.editor gvim
-    git config --global protocol.https.allow always
+    if [[ -z ${GIT_AUTHOR_NAME-} || -z ${GIT_AUTHOR_EMAIL-} ]]; then
+        print -u2 -- "Set GIT_AUTHOR_NAME and GIT_AUTHOR_EMAIL before restoring Git configuration."
+        return 1
+    fi
+    git config --global user.name "$GIT_AUTHOR_NAME" || return 1
+    git config --global user.email "$GIT_AUTHOR_EMAIL" || return 1
+    git config --global alias.logline "log --graph --abbrev-commit" || return 1
+    git config --global core.editor gvim || return 1
+    git config --global protocol.https.allow always || return 1
     git config --global push.default "current"
 }
 

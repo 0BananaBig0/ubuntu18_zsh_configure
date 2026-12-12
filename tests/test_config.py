@@ -1,5 +1,6 @@
 """Configuration helpers, tested with isolated paths: python3 tests/test_config.py."""
 
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,18 +19,19 @@ class ConfigTests(unittest.TestCase):
         self.backup = self.root / "backup"
         for directory in (self.home, self.share, self.backup):
             directory.mkdir()
-        source = FUNCTIONS.read_text(encoding="utf-8").replace(
-            "${HOME}", "${PLUGIN_TEST_HOME}"
-        ).replace("/usr/share", "${PLUGIN_TEST_SHARE}")
+        source = FUNCTIONS.read_text(encoding="utf-8").replace("/usr/share", "${PLUGIN_TEST_SHARE}")
         self.functions = self.root / "functions.zsh"
         self.functions.write_text(source, encoding="utf-8")
 
     def run_zsh(self, code, *args, succeeds=True, cwd=None):
+        env = dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"),
+                   GIT_CONFIG_NOSYSTEM="1")
+        env.pop("GIT_CONFIG_GLOBAL", None)
         result = subprocess.run(
             ["zsh", "-f", "-c",
-             'PLUGIN_TEST_HOME="$1"; PLUGIN_TEST_SHARE="$2"; source "$3"; shift 3; ' + code,
-             "config-test", str(self.home), str(self.share), str(self.functions), *map(str, args)],
-            cwd=cwd, capture_output=True, universal_newlines=True, timeout=5,
+             'PLUGIN_TEST_SHARE="$1"; source "$2"; shift 2; ' + code,
+             "config-test", str(self.share), str(self.functions), *map(str, args)],
+            env=env, cwd=cwd, capture_output=True, universal_newlines=True, timeout=5,
         )
         if succeeds:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -41,6 +43,38 @@ class ConfigTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
+
+    def test_git_restore_stops_on_first_failed_write(self):
+        config = self.home / ".gitconfig"
+        config.write_text("[user]\n    name = One\n    name = Two\n")
+        before = config.read_bytes()
+        self.run_zsh('''
+            GIT_AUTHOR_NAME="New Name" GIT_AUTHOR_EMAIL=test@example.invalid
+            restore_stable_configuration
+        ''', succeeds=False)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_git_restore_requires_both_identity_values(self):
+        config = self.home / ".gitconfig"
+        self.run_zsh('''
+            GIT_AUTHOR_NAME="New Name"
+            unset GIT_AUTHOR_EMAIL
+            restore_stable_configuration
+        ''', succeeds=False)
+        self.assertFalse(config.exists())
+
+    def test_git_restore_preserves_configured_values(self):
+        result = self.run_zsh('''
+            GIT_AUTHOR_NAME="Test Name" GIT_AUTHOR_EMAIL=test@example.invalid
+            setopt shwordsplit
+            restore_stable_configuration || exit 1
+            for key in user.name user.email alias.logline core.editor protocol.https.allow push.default; do
+                git config --global --get "$key" || exit 2
+            done
+        ''')
+        self.assertEqual(result.stdout.splitlines(), [
+            "Test Name", "test@example.invalid", "log --graph --abbrev-commit", "gvim", "always", "current",
+        ])
 
     def test_sparse_linux_backup_and_restore_return_success(self):
         original = self.write(self.home / ".vim/vimrc", "set number\n")
@@ -225,7 +259,7 @@ class ConfigTests(unittest.TestCase):
                 if calls.exists():
                     calls.unlink()
                 self.run_zsh(
-                    'gvim() { print -r -- "$1" >> "$PLUGIN_TEST_HOME/editor-calls"; }; configure "$1"',
+                    'gvim() { print -r -- "$1" >> "$HOME/editor-calls"; }; configure "$1"',
                     mode, cwd=workspace,
                 )
                 for name in expected_files:
@@ -259,7 +293,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(target.read_text(), "local settings\n")
         target.unlink()
         self.run_zsh(
-            'cp() { return 1; }; gvim() { print called > "$PLUGIN_TEST_HOME/editor-calls"; }; configure vimspector',
+            'cp() { return 1; }; gvim() { print called > "$HOME/editor-calls"; }; configure vimspector',
             succeeds=False, cwd=workspace,
         )
         self.assertFalse((self.home / "editor-calls").exists())

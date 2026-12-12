@@ -86,6 +86,20 @@ class WeeklyUndoTests(unittest.TestCase):
         self.assertEqual(self.call_count(), 2)
         self.assertTrue(self.stamp.exists())
 
+    def test_home_alias_blocks_weekly_cleanup_and_timestamp(self):
+        personal = self.root / "personal"
+        personal.write_text("keep")
+        os.utime(personal, (1, 1))
+        self.vimrc.write_text("let &undodir = '/' . $HOME\n")
+        result = subprocess.run(
+            ["zsh", "-fic", 'source "$1" || exit; _clean_vim_undo_weekly\n' + WAIT_FOR_WORKER,
+             "weekly-test", str(SCRIPT)], env=self.env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.state / "vim-undo-cleanup.lock").exists())
+        self.assertTrue(personal.exists())
+        self.assertFalse(self.stamp.exists())
+
     def test_unsafe_state_files_skip_cleanup(self):
         for name in (self.stamp.name, self.stamp.name + ".lock"):
             for kind in ("symlink", "fifo"):

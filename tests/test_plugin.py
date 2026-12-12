@@ -84,6 +84,17 @@ class PluginTests(unittest.TestCase):
             ''', root)
             self.assertEqual(output, ":".join(str(root / n) for n in ("a*", "ab", "a", "b")))
 
+    def test_path_helper_does_not_shadow_target_names(self):
+        for name in ("current_value", "position", "new_path", "var_name"):
+            with self.subTest(name=name):
+                output = self.run_zsh('''
+                    typeset "$1=/usr/bin"
+                    add_to_env_var "$1" /tmp after || exit 1
+                    add_to_env_var "$1" /tmp before || exit 2
+                    command zsh -fc 'print -r -- "${(P)1-unset}"' child "$1"
+                ''', name)
+                self.assertEqual(output, "/usr/bin:/tmp")
+
     def test_invalid_position_does_not_change_empty_variable(self):
         self.run_zsh('''
             unset PLUGIN_TEST_ENV

@@ -8,8 +8,15 @@ try
     if empty(&undodir)
         throw 'No undodir configured in ~/.vim/vimrc'
     endif
+    function! s:UndoDirectory(path) abort
+        " Resolve the last directory as a path component, including chained links.
+        let resolved = resolve(a:path . '/.')
+        " Vim preserves a leading // even though Linux treats it as /.
+        let normalized = substitute(resolved, '/\+', '/', 'g')
+        return substitute(normalized, '/$', '', '')
+    endfunction
     let directories = []
-    let home = substitute(resolve(expand('~')), '/\+$', '', '')
+    let home = s:UndoDirectory(expand('~'))
     for directory in split(&undodir, '\\\@<!,')
         let directory = substitute(substitute(directory, '^\s*', '', ''), '\\,', ',', 'g')
         if directory !~# '^/'
@@ -19,7 +26,7 @@ try
         if !isdirectory(directory)
             continue
         endif
-        let directory = substitute(resolve(fnamemodify(directory, ':p')), '/\+$', '', '')
+        let directory = s:UndoDirectory(directory)
         if empty(directory) || directory ==# home
             throw 'Unsafe undodir: ' . directory
         endif
@@ -33,7 +40,7 @@ try
         for name in readdir(directory)
             let file = directory . '/' . name
             let modified = getftime(file)
-            if getftype(file) ==# 'file' && modified >= 0 && modified < cutoff
+            if modified >= 0 && modified < cutoff && getftype(file) ==# 'file'
                 if delete(file) != 0
                     throw 'Cannot delete ' . file
                 endif

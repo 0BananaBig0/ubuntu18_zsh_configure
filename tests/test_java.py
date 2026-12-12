@@ -54,6 +54,16 @@ class JavaTests(unittest.TestCase):
             ('openjdk version "21" 2023-09-19', 0),
             ('openjdk version "21.0.7+6-LTS"', 0),
             ('openjdk version "25-ea"', 0),
+            ('openjdk version "25-ea+20" 2025-09-16', 0),
+            ('openjdk version "24.0.1-ea+5-LTS"', 0),
+            ('openjdk version "25+-vendor"', 0),
+            ('openjdk version "25-ea-vendor"', 0),
+            ('openjdk version "25-.+20"', 1),
+            ('openjdk version "25--+20"', 1),
+            ('openjdk version "10-ea+21"', 1),
+            ('openjdk version "25-ea+"', 1),
+            ('openjdk version "25-ea++20"', 1),
+            ('openjdk version "25-ea+oops"', 1),
             ('openjdk 25.0.1 2025-10-21', 0),
             ('Picked up JAVA_TOOL_OPTIONS: -Xmx256m\nopenjdk version "25.0.1"', 0),
             ('WARNING: java 21 required\njava version "garbage"', 1),
@@ -116,6 +126,12 @@ class JavaTests(unittest.TestCase):
             (self.jvm / name).symlink_to(home, target_is_directory=True)
         self.assertEqual(self.run_function("_find_latest_jdk"), str(self.jvm / "jre-openjdk"))
         self.assertEqual((home / "invocations").read_text().splitlines(), ["called"])
+
+    def test_early_access_build_numbers_survive_discovery(self):
+        self.java(self.jvm / "java-21", 'openjdk version "21"')
+        self.java(self.jvm / "first", 'openjdk version "25-ea+12"')
+        self.java(self.jvm / "second", 'openjdk version "25-ea+9"')
+        self.assertEqual(self.run_function("_find_latest_jdk"), str(self.jvm / "first"))
 
     def test_version_order_retains_update_and_build_suffixes(self):
         for name, version in (

@@ -31,10 +31,10 @@ class CleanVimUndoTests(unittest.TestCase):
         os.utime(path, (timestamp, timestamp))
         return path
 
-    def run_cleanup(self):
+    def run_cleanup(self, home=None):
         env = os.environ.copy()
         # Only the child process uses the fixture home; real undo files stay untouched.
-        env["HOME"] = str(self.root)
+        env["HOME"] = str(home or self.root)
         env.pop("SUDO_USER", None)
         return subprocess.run(
             ["zsh", "-f", "-c", 'source "$1" && clean_vim_undo', "undo-test", str(SCRIPT)],
@@ -159,6 +159,34 @@ class CleanVimUndoTests(unittest.TestCase):
     def test_missing_vimrc_is_an_error(self):
         self.vimrc.unlink()
         self.assertNotEqual(self.run_cleanup().returncode, 0)
+
+    def test_double_slash_home_aliases_block_the_entire_cleanup(self):
+        home = str(self.root)
+        alias = self.root / "home-link"
+        alias.symlink_to("/" + home, target_is_directory=True)
+        chain = self.root / "chain"
+        chain.symlink_to("/" + str(alias) + "/", target_is_directory=True)
+        relative = self.root / "relative"
+        relative.symlink_to(self.undo.name + "/..", target_is_directory=True)
+        indirect = self.root / "indirect"
+        indirect.symlink_to("/" + str(relative), target_is_directory=True)
+        for configured_home, directory in (
+            (home, "/" + home + "//"),
+            ("/" + home, home),
+            (home, str(alias)),
+            (home, str(chain) + "//"),
+            (home, str(indirect)),
+        ):
+            with self.subTest(home=configured_home, directory=directory):
+                personal = self.file("personal", 40, self.root)
+                undo = self.file("undo", 40)
+                setting = str(self.undo) + "," + directory
+                self.vimrc.write_text("let &undodir = " + self.vim_string(setting) + "\n")
+                result = self.run_cleanup(configured_home)
+                self.assertTrue(personal.exists(), result.stdout)
+                self.assertTrue(undo.exists(), result.stdout)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unsafe undodir", result.stderr)
 
     def test_unsafe_paths_fail_before_any_deletion(self):
         old = self.file("old", 40)
