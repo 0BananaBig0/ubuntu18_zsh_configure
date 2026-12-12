@@ -1,8 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -239,6 +241,56 @@ class UpdateCodexSkillsTests(unittest.TestCase):
             env={**self.env, "CODEX_HOME": str(self.home)}, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.skills / ".git").is_dir())
+
+    def run_overlapping_updates(self, paused_command, first_message="", second_message=""):
+        alias_home = self.root / "alias home"
+        alias_home.mkdir()
+        (alias_home / "skills").symlink_to(self.skills, target_is_directory=True)
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        wrapper = fake_bin / "git"
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "$TEST_PAUSED_COMMAND" ]; then\n'
+            '  : > "$TEST_READY"\n'
+            '  while [ ! -e "$TEST_RELEASE" ]; do sleep 0.01; done\n'
+            'fi\n'
+            'exec "$TEST_GIT" "$@"\n')
+        wrapper.chmod(0o755)
+        ready = self.root / "git-ready"
+        release = self.root / "git-release"
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(
+                self.update, first_message, PATH=str(fake_bin) + os.pathsep + self.env["PATH"],
+                TEST_PAUSED_COMMAND=paused_command,
+                TEST_READY=str(ready), TEST_RELEASE=str(release), TEST_GIT=shutil.which("git"))
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and not first.done() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), f"first update never reached git {paused_command}")
+                second = workers.submit(self.update, second_message, CODEX_HOME=str(alias_home))
+                try:
+                    second.result(timeout=2)
+                except TimeoutError:
+                    pass  # The second update waits while the first is paused.
+            finally:
+                release.touch()
+            for update in (first, second):
+                result = update.result()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_overlapping_updates_publish_a_single_commit(self):
+        self.assertEqual(self.update().returncode, 0)
+        (self.skills / "new-skill").write_text("keep\n")
+        self.run_overlapping_updates("commit", "first upload", "second upload")
+        self.assertEqual(self.git(self.origin, "log", "--format=%s", "main"), b"first upload\nupstream\n")
+        self.assertEqual(self.git(self.origin, "show", "main:new-skill"), b"keep\n")
+
+    def test_update_through_alias_waits_for_the_initial_clone(self):
+        self.run_overlapping_updates("clone")
+        self.assertEqual(self.git(self.skills, "rev-parse", "HEAD"),
+                         self.git(self.origin, "rev-parse", "main"))
 
     def test_synchronized_clean_checkout_does_not_require_push_access(self):
         self.assertEqual(self.update().returncode, 0)

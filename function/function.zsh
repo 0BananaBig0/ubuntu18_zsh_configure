@@ -726,11 +726,18 @@ function update_codex_skills() {
         local result changes ahead cloned=0
         mkdir -p -- "$CODEX_HOME" || exit 1
         _codex_skills_git_context || exit 1
-        if [[ ! -e $CODEX_HOME/skills && ! -L $CODEX_HOME/skills ]]; then
-            git clone -- "$repo_url" "$CODEX_HOME/skills" || exit 1
+        local skills_dir="$CODEX_HOME/skills" lock_path
+        # Keep the lock beside the physical checkout so it also covers clone and bootstrap.
+        IFS= read -r -d '' lock_path < <(command realpath -m -z -- "$skills_dir") || exit 1
+        lock_path="${lock_path:h}/.${lock_path:t}-update.lock"
+        zmodload zsh/system || exit 1
+        : >> "$lock_path" || exit 1
+        zsystem flock "$lock_path" || exit 1
+        if [[ ! -e $skills_dir && ! -L $skills_dir ]]; then
+            git clone -- "$repo_url" "$skills_dir" || exit 1
             cloned=1
         fi
-        builtin cd -q -P -- "$CODEX_HOME/skills" || exit 1
+        builtin cd -q -P -- "$skills_dir" || exit 1
         result=0
         _codex_skills_checkout_status || result=$?
         if (( result == 2 )); then
