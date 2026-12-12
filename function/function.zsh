@@ -72,6 +72,29 @@ function add_to_multiple_env_vars() {
     return 0
 }
 
+# Package directories arrive in reverse order to match repeated prepends.
+function _prepend_package_paths() {
+    emulate -L zsh
+    local variable subdir prefix value
+    local -a additions existing
+    for variable subdir in PATH bin LIBRARY_PATH lib LD_LIBRARY_PATH lib \
+                           XDG_DATA_DIRS share C_INCLUDE_PATH include CPLUS_INCLUDE_PATH include; do
+        additions=()
+        for prefix in "$@"; do
+            [[ $prefix != *:* && -d "$prefix/$subdir" ]] && additions+=("$prefix/$subdir")
+        done
+        (( ${#additions} )) || continue
+        value=${(P)variable-}
+        existing=("${(@s.:.)value}")
+        additions=("${(@)additions:|existing}")
+        if (( ${#additions} )); then
+            value="${(j.:.)additions}${value:+:$value}"
+        fi
+        export "$variable=$value" || return 1
+    done
+    return 0
+}
+
 
 
 # Personal functions
@@ -103,14 +126,25 @@ function check_and_copy_file() {
     local source_path="${HOME}/.vim/.c_cpp"
     local workspace_path="$1"
     local file_name="$2"
+    local target="$workspace_path/$file_name" part="$file_name"
 
-    # Check if the file exists in the current workspace
-    if [[ -e "$workspace_path/$file_name" ]]; then
-        echo "File $workspace_path/$file_name has existed."
-    elif [[ -e "$source_path/$file_name" ]]; then
-        # If the file exists in the specific path, copy it to the current workspace
-        mkdir -p -- "$workspace_path/${file_name:h}" || return 1
-        cp -- "$source_path/$file_name" "$workspace_path/$file_name" || return 1
+    [[ -d $workspace_path && -n $file_name && $file_name != /* && /$file_name/ != */../* ]] || return 1
+    while [[ $part != . ]]; do
+        if [[ -L "$workspace_path/$part" ]]; then
+            print -u2 -r -- "Refusing linked configuration path: $workspace_path/$part"
+            return 1
+        fi
+        part=${part:h}
+    done
+    if [[ -f $target ]]; then
+        print -r -- "File already exists: $target"
+    elif [[ -e $target ]]; then
+        print -u2 -r -- "Expected a regular file: $target"
+        return 1
+    elif [[ -f "$source_path/$file_name" ]]; then
+        mkdir -p -- "${target:h}" || return 1
+        cp -Tn -- "$source_path/$file_name" "$target" || return 1
+        [[ -f $target && ! -L $target ]] || return 1
     else
         # If the file doesn't exist in either location
         echo "Warning: File $source_path/$file_name and $workspace_path/$file_name file do not exist." >&2
@@ -572,8 +606,17 @@ function update_codex_skills() {
                     exit 1
                 fi
             done
-            if ! git symbolic-ref -q HEAD >/dev/null; then
+            local branch upstream remote destination
+            if ! branch=$(git symbolic-ref -q HEAD); then
                 print -u2 -- "Cannot upload skills from a detached HEAD. Switch to a branch first."
+                exit 1
+            fi
+            upstream=$(git for-each-ref --format='%(upstream:remotename) %(upstream:remoteref)' "$branch") || exit 1
+            remote=${upstream%% *}
+            destination=${upstream#* }
+            if [[ -z $remote || $remote == . || $destination != refs/heads/* ]] ||
+               ! git rev-parse -q --verify '@{upstream}' >/dev/null; then
+                print -u2 -- "Cannot upload skills without a remote upstream branch."
                 exit 1
             fi
             changes=$(git status --porcelain=v2 --untracked-files=normal) || { echo "git status failed"; exit 1; }
@@ -589,9 +632,9 @@ function update_codex_skills() {
                 echo "No changes detected. Skipping add/commit."
             fi
             git pull --rebase || { echo "git pull failed"; exit 1; }
-            ahead=$(git rev-list --count '@{upstream}..HEAD') || { echo "Cannot check upstream commits"; exit 1; }
+            ahead=$(git rev-list --count "@{upstream}..$branch") || { echo "Cannot check upstream commits"; exit 1; }
             if (( ahead > 0 )); then
-                git push || { echo "git push failed"; exit 1; }
+                git push --no-follow-tags -- "$remote" "${branch}:$destination" || { echo "git push failed"; exit 1; }
             fi
         fi
     )

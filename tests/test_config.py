@@ -175,6 +175,34 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual((workspace / ".clangd").read_text(), "# template\n")
         self.run_zsh('check_and_copy_file "$1" missing', workspace, succeeds=False)
 
+    def test_configure_rejects_linked_directories_and_nonregular_targets(self):
+        self.write(self.home / ".vim/.c_cpp/.vscode/launch.json", "{}")
+        for kind in ("link", "directory", "file-link", "dangling"):
+            with self.subTest(kind=kind):
+                workspace = self.root / kind
+                workspace.mkdir()
+                folder = workspace / ".vscode"
+                if kind == "link":
+                    folder.symlink_to(self.share)
+                else:
+                    folder.mkdir()
+                    target = folder / "launch.json"
+                    if kind == "directory":
+                        target.mkdir()
+                    else:
+                        target.symlink_to(self.share / kind)
+                        if kind == "file-link":
+                            (self.share / kind).touch()
+                self.run_zsh("configure vscode", cwd=workspace, succeeds=False)
+                self.assertFalse((self.share / "launch.json").exists())
+
+    def test_copy_helper_rejects_parent_traversal(self):
+        workspace = self.root / "project"
+        workspace.mkdir()
+        self.write(self.home / ".vim/.c_cpp/../outside", "template")
+        self.run_zsh('check_and_copy_file "$1" ../outside', workspace, succeeds=False)
+        self.assertFalse((self.root / "outside").exists())
+
     def test_configure_modes_copy_files_and_return_success(self):
         clang = (".clangd", ".clang-format", ".clang-tidy")
         templates = (*clang, ".vscode/launch.json", ".vimspector.json")

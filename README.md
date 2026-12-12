@@ -75,8 +75,16 @@ when no interactive shell starts; use `clean_hapi_logs` to run it immediately.
 Use `status_codex_skills` to inspect the skills checkout, including new files.
 `update_codex_skills ''` pulls. Supplying a commit message also publishes local
 changes. After a failed push, rerun the upload with a message to publish the
-existing commit. Uploads require a checked-out branch and a resolved index.
+existing commit. Uploads require a checked-out branch with a remote upstream
+and a resolved index. The helper pushes only that branch to its upstream,
+even if the local branch has a different name or Git normally pushes all
+matching branches.
 Finish or abort any pending merge, rebase, cherry-pick, revert or bisect first.
+
+The font installers use `fc-query` to check downloaded files before copying.
+If installation or cache verification fails, they restore the previous files
+and remove newly added fonts. If restoration fails, the error reports where
+the recovery copies remain.
 
 Run the regression checks from the repository root with Zsh and Python 3.
 

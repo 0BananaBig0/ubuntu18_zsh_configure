@@ -280,18 +280,79 @@ class PluginTests(unittest.TestCase):
                     output = self.run_zsh(code, root, shared, salt).splitlines()
                     self.assertEqual(output, [shared or "unset", salt or mentor, mentor, mentor, synopsys])
 
+    def test_verdi_library_path_is_optional_and_added_once(self):
+        section = self.startup_sections(only="# Synopsys settings\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            verdi = root / "EDA/Synopsys/verdi/verdi"
+            verdi.mkdir(parents=True)
+            code = 'TEST_PREFIX="$1"; setopt extended_glob; unset LD_LIBRARY_PATH\n'
+            code += section + section + '\nprint -r -- "${LD_LIBRARY_PATH-}"'
+            self.assertEqual(self.run_zsh(code, root), "")
+            lib = verdi / "share/PLI/lib/LINUX64"
+            lib.mkdir(parents=True)
+            self.assertEqual(self.run_zsh(code, root), str(lib))
+
+    def test_bosios_python_overrides_require_python312(self):
+        section = self.startup_sections(only="# Set env for eda-rocky8\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            packages = root / "data/bosios/python/lib/python3.12/site-packages"
+            packages.mkdir(parents=True)
+            code = ('TEST_PREFIX="$1"; PATH="$1"; PYTHONPATH=previous; setopt extended_glob\n'
+                    'alias python3=previous pip=previous pip3=previous\n' + section +
+                    '\nprint -rl -- "$aliases[python3]" "$aliases[pip]" "$aliases[pip3]" "$PYTHONPATH"')
+            self.assertEqual(self.run_zsh(code, root).splitlines(), ["previous"] * 4)
+            (root / "python3.12").touch(mode=0o755)
+            self.assertEqual(self.run_zsh(code, root).splitlines(), [
+                "python3.12", "python3.12 -m pip", "python3.12 -m pip", f"{packages}:previous"])
+
     def test_node_selection_uses_numeric_order_and_real_installation_path(self):
         with tempfile.TemporaryDirectory(prefix="zinit node ") as scratch:
             root = Path(scratch)
             versions = root / "data/bosios/nvm/versions/node"
             for version in ("v9.0.0", "v22.2.0", "v22.12.0"):
                 (versions / version / "bin").mkdir(parents=True)
+                (versions / version / "bin/node").touch(mode=0o755)
+            (versions / "v23/bin").mkdir(parents=True)
+            (versions / "v23/bin/node").touch(mode=0o644)
+            (versions / "v24").mkdir()
             output = self.run_zsh(
                 'TEST_PREFIX="$1"; setopt extended_glob\n' + self.startup_sections(only="# Set env for eda-rocky8\n")
                 + '\n[[ ":$PATH:" == *":$NODE_PATH/bin:"* ]] || exit 1\nprint -r -- "$NODE_PATH"',
                 root,
             )
             self.assertEqual(output, str(versions / "v22.12.0"))
+
+    def test_package_paths_are_batched_with_existing_precedence(self):
+        section = self.startup_sections(only="# Set env for eda-rocky8\n")
+        with tempfile.TemporaryDirectory(prefix="node paths ") as scratch:
+            root = Path(scratch)
+            modules = root / "data/bosios/node_modules"
+            for name in ("a", "b", "c", "d", "e", "x:y"):
+                for subdir in ("bin", "lib", "include", "share"):
+                    (modules / name / subdir).mkdir(parents=True)
+            (modules / ".bin").mkdir()
+            output = self.run_zsh('''
+                TEST_PREFIX="$1"; setopt extended_glob
+                base="$1/data/bosios/node_modules"
+                functions[original_add]=$functions[add_to_multiple_env_vars]
+                add_to_multiple_env_vars() {
+                    [[ $1 != "$base/"* ]] || exit 21
+                    original_add "$@"
+                }
+                PATH="/usr/bin:$base/b/bin:/bin"
+                unset LIBRARY_PATH LD_LIBRARY_PATH XDG_DATA_DIRS C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+            ''' + section + section + '''
+                command zsh -fc 'print -rl -- "$PATH" "$LIBRARY_PATH" "$LD_LIBRARY_PATH" \
+                    "$XDG_DATA_DIRS" "$C_INCLUDE_PATH" "$CPLUS_INCLUDE_PATH"'
+            ''', root).splitlines()
+            paths = [str(modules / ".bin"), *(str(modules / n / "bin") for n in "edca"),
+                     "/usr/bin", str(modules / "b/bin"), "/bin"]
+            expected = [":".join(paths)]
+            for subdir in ("lib", "lib", "share", "include", "include"):
+                expected.append(":".join(str(modules / n / subdir) for n in "edcba"))
+            self.assertEqual(output, expected)
 
     def test_populated_startup_sections_keep_tools_without_duplicate_paths(self):
         with tempfile.TemporaryDirectory(prefix="zinit tools ") as scratch:
@@ -330,6 +391,7 @@ class PluginTests(unittest.TestCase):
             for index, name in enumerate(links):
                 target = root / "targets" / str(index)
                 (target / "bin").mkdir(parents=True)
+                (target / "bin/node").touch(mode=0o755)
                 (target / "pip").mkdir()
                 link = root / name
                 link.parent.mkdir(parents=True, exist_ok=True)

@@ -103,6 +103,55 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         self.git(self.skills, "bisect", "start", "--no-checkout")
         self.assert_upload_refused("bisect")
 
+    def test_matching_push_does_not_publish_other_branches(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "config", "push.default", "matching")
+        self.git(self.skills, "switch", "-qc", "topic")
+        self.git(self.skills, "push", "-q", "origin", "topic")
+        before = self.git(self.origin, "rev-parse", "topic")
+        (self.skills / "same").write_text("unfinished")
+        self.git(self.skills, "commit", "-qam", "unfinished")
+        self.git(self.skills, "switch", "-q", "main")
+        (self.skills / "same").write_text("ready")
+        result = self.update("publish main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.origin, "show", "main:same"), b"ready")
+        self.assertEqual(self.git(self.origin, "rev-parse", "topic"), before)
+
+    def test_upload_tracks_upstream_name_and_remote(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "branch", "-m", "local-name")
+        self.git(self.skills, "remote", "rename", "origin", "upstream")
+        self.git(self.skills, "config", "push.default", "current")
+        self.git(self.skills, "config", "remote.pushDefault", "offline")
+        (self.skills / "same").write_text("new")
+        result = self.update("publish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.origin, "show", "main:same"), b"new")
+        self.assertEqual(self.git(self.origin, "branch", "--list", "local-name"), b"")
+
+    def test_upload_source_cannot_be_shadowed_by_head_tag(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "switch", "-qc", "topic")
+        (self.skills / "same").write_text("unfinished")
+        self.git(self.skills, "commit", "-qam", "unfinished")
+        self.git(self.skills, "switch", "-q", "main")
+        self.git(self.skills, "update-ref", "refs/tags/HEAD", "refs/heads/topic")
+        (self.skills / "same").write_text("ready")
+        result = self.update("publish main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.origin, "show", "main:same"), b"ready")
+
+    def test_upload_requires_upstream_before_staging(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "branch", "--unset-upstream")
+        self.assert_upload_refused("upstream")
+
+    def test_upload_refuses_missing_tracking_ref(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "config", "branch.main.merge", "refs/heads/missing")
+        self.assert_upload_refused("upstream")
+
     def test_retry_publishes_existing_commit_without_creating_another(self):
         self.assertEqual(self.update().returncode, 0)
         self.git(self.skills, "remote", "set-url", "--push", "origin", str(self.root / "offline"))

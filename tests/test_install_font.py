@@ -1,5 +1,6 @@
 """Offline font installation checks: python3 tests/test_install_font.py."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,7 +45,10 @@ class FontTests(unittest.TestCase):
             FONT_TEST_HOME="$2/home"
             FONT_USE_SUDO=0
             sudo() { print -u2 -- 'unexpected sudo'; return 99; }
-            mktemp() { command mkdir -p "$FONT_TEST_ROOT/work" && print -r -- "$FONT_TEST_ROOT/work"; }
+            mktemp() {
+                if (( $# > 1 )); then command mktemp "$@"; return; fi
+                command mkdir -p "$FONT_TEST_ROOT/work" && print -r -- "$FONT_TEST_ROOT/work"
+            }
             curl() {
                 local url="${@[-3]}" output="${@[-1]}" fixture
                 print -r -- "$url" >> "$FONT_TEST_ROOT/urls"
@@ -58,7 +62,18 @@ class FontTests(unittest.TestCase):
             }
             restorecon() { return 0; }
             fc-cache() { return 0; }
+            fc-query() {
+                local file
+                for file in "$@"; do
+                    [[ $file == *.ttf ]] || continue
+                    printf '%s\t%s\n' "$file" "${${file:t}%%-*}"
+                done
+            }
             fc-list() {
+                if [[ $1 == :charset=* ]]; then
+                    print -l Other juliamono
+                    return
+                fi
                 local file
                 for file in "$FONT_TEST_HOME/.local/share/fonts"/**/*.ttf(N); do
                     printf '%s\t%s\n' "$file" "${file:h:t}"
@@ -259,6 +274,118 @@ class FontTests(unittest.TestCase):
         self.assertEqual(unrelated.read_text(), "private")
         self.assertEqual(unrelated.stat().st_mode & 0o777, 0o600)
         self.assertEqual((dest / "JuliaMono-Regular.ttf").read_text(), "font fixture")
+
+    def test_bad_font_or_wrong_family_stops_before_copy(self):
+        dest = self.fonts / "JuliaMono"
+        dest.mkdir(parents=True)
+        original = dest / "JuliaMono-Regular.ttf"
+        original.write_text("working")
+        for failure in ("return 1", r"""printf '%s\tOther\n' "$@" """):
+            with self.subTest(failure=failure):
+                result = self.run_zsh('''
+                    fc-query() { ''' + failure + '''; }
+                    cp() { print attempted > "$FONT_TEST_ROOT/copied"; command cp "$@"; }
+                    install_font_juliamono --user
+                ''')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.root / "copied").exists())
+                self.assertEqual(list(dest.iterdir()), [original])
+                self.assertEqual(original.read_text(), "working")
+
+    def test_install_rolls_back_replaced_and_new_files(self):
+        dest = self.fonts / "JuliaMono"
+        dest.mkdir(parents=True)
+        old = dest / "JuliaMono-Bold.ttf"
+        for failure in (
+            'cp() { if [[ $1 == --remove-destination ]]; then command cp "$@"; return 1; fi; command cp "$@"; }',
+            "chmod() { return 1; }", "restorecon() { return 1; }",
+            "fc-cache() { return 1; }", "fc-list() { return 1; }",
+        ):
+            with self.subTest(failure=failure):
+                old.write_text("previous")
+                old.chmod(0o600)
+                result = self.run_zsh(failure + "\ninstall_font_juliamono --user")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(old.read_text(), "previous")
+                self.assertEqual(old.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(list(dest.iterdir()), [old])
+                self.assertFalse(self.work.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can search mode 0600 directories")
+    def test_system_install_refuses_inaccessible_existing_fonts(self):
+        self.prepare_system_install()
+        dest = self.root / "system/fonts/JuliaMono"
+        dest.mkdir(parents=True)
+        old = dest / "JuliaMono-Regular.ttf"
+        for restricted in (dest, dest.parent):
+            with self.subTest(restricted=restricted):
+                old.write_text("original")
+                restricted.chmod(0o600)
+                try:
+                    result = self.run_zsh('''
+                        restricted="$FONT_TEST_ROOT/''' + str(restricted.relative_to(self.root)) + '''"
+                        sudo() {
+                            command chmod 700 "$restricted"
+                            "$@"
+                            local rc=$?
+                            command chmod 600 "$restricted"
+                            return $rc
+                        }
+                        chown() { return 0; }
+                        fc-cache() { return 1; }
+                        install_font_juliamono --only-regular
+                    ''')
+                finally:
+                    restricted.chmod(0o755)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(old.exists())
+                self.assertEqual(old.read_text(), "original")
+
+    def test_failed_system_install_restores_old_file(self):
+        self.prepare_system_install()
+        dest = self.root / "system/fonts/FantasqueSansMono"
+        dest.mkdir(parents=True)
+        old = dest / "FantasqueSansMono-Regular.ttf"
+        old.write_text("previous")
+        result = self.run_zsh('''
+            sudo() { "$@"; }
+            chown() { return 0; }
+            fc-cache() { return 1; }
+            install_font_fantasque
+        ''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(old.read_text(), "previous")
+        self.assertEqual(list(dest.iterdir()), [old])
+
+    def test_glyph_query_error_is_distinct_from_missing_glyph(self):
+        setup = r'''
+            fc-list() {
+                if [[ $1 == :charset=* ]]; then
+                    GLYPH_QUERY
+                else
+                    printf '%s\tJuliaMono\n' "$FONT_TEST_HOME/.local/share/fonts/JuliaMono/JuliaMono-Regular.ttf"
+                fi
+            }
+            install_font_juliamono --user --only-regular
+        '''
+        result = self.run_zsh(setup.replace("GLYPH_QUERY", "return 2"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("U+23fa", result.stderr)
+        self.assertNotIn("未提供", result.stdout)
+        result = self.run_zsh(setup.replace("GLYPH_QUERY", "print -l Other Alternative"))
+        self.assert_success(result)
+        self.assertEqual(result.stdout.count("未提供"), 6)
+
+    def test_glyph_diagnostics_use_native_matching(self):
+        result = self.run_zsh(r'''
+            grep() { print grep >> "$FONT_TEST_ROOT/tools"; }
+            sort() { print sort >> "$FONT_TEST_ROOT/tools"; }
+            head() { print head >> "$FONT_TEST_ROOT/tools"; }
+            install_font_juliamono --user --only-regular
+        ''')
+        self.assert_success(result)
+        self.assertFalse((self.root / "tools").exists())
+        self.assertEqual(result.stdout.count("✔ JuliaMono"), 6)
 
     def test_permission_failures_are_reported(self):
         result = self.run_zsh('''

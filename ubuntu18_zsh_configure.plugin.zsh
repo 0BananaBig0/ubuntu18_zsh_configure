@@ -8,7 +8,7 @@ PLUGIN_DIR="${0:h}"
 () {
 setopt localoptions extended_glob
 unsetopt nounset errexit errreturn
-local script dir p OS_PATH node_versions
+local script dir p OS_PATH
 for script in "${PLUGIN_DIR}"/function/*.zsh(.N); do
     source "${script}"
 done
@@ -235,7 +235,7 @@ if [[ -d /EDA/Synopsys ]]; then
     fi
     if [[ -d $Synopsys_Dir/verdi/verdi ]]; then
         export VERDI_HOME=$Synopsys_Dir/verdi/verdi
-        export LD_LIBRARY_PATH=$VERDI_HOME/share/PLI/lib/LINUX64:$LD_LIBRARY_PATH
+        add_to_env_var LD_LIBRARY_PATH "$VERDI_HOME/share/PLI/lib/LINUX64"
         export VERDI_DIR=$VERDI_HOME
         alias verdi="verdi -full64 &"
     fi
@@ -280,30 +280,29 @@ if [ -d "${BOSIOS}" ]; then
         [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
         [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
         # 获取所有版本目录，按版本号排序，取最新的
-        node_versions=("${NVM_DIR}"/versions/node/*(-/Nn))
-        NODE_PATH=""
-        if (( ${#node_versions} )); then
-            NODE_PATH="${node_versions[-1]}"
+        for dir in "${NVM_DIR}"/versions/node/*(-/NnOn); do
+            [[ -f "$dir/bin/node" && -x "$dir/bin/node" ]] || continue
+            NODE_PATH="$dir"
             add_to_multiple_env_vars "${NODE_PATH}"
-        fi
-        unset node_versions
+            break
+        done
     fi
     for OS_PATH in "${BOSIOS}"/*(-/N); do
         add_to_multiple_env_vars "${OS_PATH}"
     done
     if [ -d "${BOSIOS}/node_modules" ]; then
-        for OS_PATH in "${BOSIOS}"/node_modules/*(-/N); do
-            add_to_multiple_env_vars "${OS_PATH}"
-        done
+        _prepend_package_paths "${BOSIOS}"/node_modules/*(-/NOn)
         add_to_env_var "PATH" "${BOSIOS}/node_modules/.bin"
     fi
 
     # Configure python3 pip install
-    add_to_env_var "PYTHONPATH" "/data/bosios/python/lib64/python3.12/site-packages"
-    add_to_env_var "PYTHONPATH" "/data/bosios/python/lib/python3.12/site-packages"
-    alias python3='python3.12'
-    alias pip='python3.12 -m pip'
-    alias pip3='python3.12 -m pip'
+    if whence -p python3.12 >/dev/null; then
+        add_to_env_var "PYTHONPATH" "/data/bosios/python/lib64/python3.12/site-packages"
+        add_to_env_var "PYTHONPATH" "/data/bosios/python/lib/python3.12/site-packages"
+        alias python3='python3.12'
+        alias pip='python3.12 -m pip'
+        alias pip3='python3.12 -m pip'
+    fi
 
     # Configure eda
     if [[ -s "/data/eda/bashrc/bashrc.eda" ]]; then

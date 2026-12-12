@@ -17,7 +17,7 @@
 # 说明:
 #   · 需要写系统目录时，直接通过 sudo 执行命令，由 sudo 按策略决定是否提示输入密码
 #   · root 账号通常没有 zsh，所以这里绝不使用 `sudo zsh -c '...'` 这类写法，
-#     sudo 只包裹 mkdir / cp / chown / chmod / fc-cache / restorecon 这些外部命令
+#     sudo 只包裹安装、回滚、刷新缓存所需的外部命令
 #   · 常见的坑: 只 chmod 目录不 chmod 文件 → 字体会带可执行位；
 #     开了 SELinux 却不 restorecon → 字体被静默忽略且 fc-cache 不报错。下面都处理了。
 
@@ -51,12 +51,23 @@ function _font_finalize() {
 
     print -r -- ""
     print -r -- "==> 验证"
-    local output entry family file
+    _font_verify_files fc-list "$keyword" "$@"
+}
+
+# Check the archive before replacing fonts, then check the installed paths in the cache.
+function _font_verify_files() {
+    emulate -L zsh
+    local query=$1 keyword=$2 output entry family file
+    shift 2
     local -A recognized
     local -a found
-    output=$(fc-list -f '%{file}\t%{family}\n') || return 1
+    if [[ $query == fc-query ]]; then
+        output=$(fc-query -f '%{file}\t%{family}\n' -- "$@") || return 1
+    else
+        output=$(fc-list -f '%{file}\t%{family}\n') || return 1
+    fi
     for entry in "${(@f)output}"; do
-        [[ "$entry" == "$dest/"*$'\t'* ]] || continue
+        [[ "$entry" == ?*$'\t'* ]] || continue
         file="${entry%$'\t'*}"
         family="${entry##*$'\t'}"
         family=",${(L)family},"
@@ -73,6 +84,7 @@ function _font_finalize() {
         fi
         found+=("${recognized[$file]}")
     done
+    [[ $query == fc-list ]] || return 0
     print -r -- "✔ 已识别 ${#found} 条:"
     print -r -- "    ${found[1]}"
     (( ${#found} > 1 )) && print -r -- "    ${found[2]}"
@@ -85,10 +97,15 @@ function _font_install_to() {
     emulate -L zsh
     local dest="$1" keyword="$2" source target
     shift 2
-    local -a files
+    local -a files originals added saved
     local -A seen
     (( $# )) || return 1
-    if [[ -L $dest || ( -e $dest && ! -d $dest ) ]]; then
+    # An unsearchable parent hides existing files from preflight but not from sudo.
+    local parent=$dest
+    while [[ ! -e $parent && ! -L $parent && $parent != / && $parent != . ]]; do
+        parent=${parent:h}
+    done
+    if [[ -L $dest || ! -d $parent || ! -x $parent ]]; then
         print -u2 -r -- "✘ 无效的字体目录: $dest"
         return 1
     fi
@@ -101,18 +118,49 @@ function _font_install_to() {
         fi
         seen[$target]=1
         files+=("$target")
+        if [[ -f $target ]]; then
+            originals+=("$target")
+        else
+            added+=("$target")
+        fi
     done
+    _font_verify_files fc-query "$keyword" "$@" || return 1
 
     print -r -- "==> 安装到 ${dest}"
-    _font_run mkdir -p "$dest" || return 1
-    _font_run cp --remove-destination -- "$@" "$dest"/ || return 1
-
-    if (( FONT_USE_SUDO || EUID == 0 )); then
-        _font_run chown root:root "$dest" "${files[@]}" || return 1
+    _font_run mkdir -p -m 755 -- "$dest" || return 1
+    local backup="" complete=0
+    if (( ${#originals} )); then
+        backup=$(_font_run mktemp -d -- "$dest/.font-rollback.XXXXXXXX") || return 1
+        if ! _font_run cp -a -- "${originals[@]}" "$backup/"; then
+            _font_run rm -rf -- "$backup"
+            return 1
+        fi
+        saved=("$backup"/${^originals:t})
     fi
-    _font_run chmod 755 "$dest" || return 1
-    _font_run chmod 644 "${files[@]}" || return 1
-    _font_finalize "$dest" "$keyword" "${files[@]}"
+    {
+        _font_run cp --remove-destination -- "$@" "$dest"/ || return 1
+        if (( FONT_USE_SUDO || EUID == 0 )); then
+            _font_run chown root:root "${files[@]}" || return 1
+        fi
+        _font_run chmod 644 "${files[@]}" || return 1
+        _font_finalize "$dest" "$keyword" "${files[@]}" || return 1
+        complete=1
+    } always {
+        if (( ! complete )); then
+            if (( ${#added} )); then
+                _font_run rm -f -- "${added[@]}" || print -u2 -r -- "Cannot remove new fonts in $dest"
+            fi
+            if (( ${#saved} )) && ! _font_run mv -f -- "${saved[@]}" "$dest/"; then
+                print -u2 -r -- "Font rollback failed. Recovery files: $backup"
+                return 1
+            fi
+            _font_run fc-cache -f "$dest" || print -u2 -r -- "Cannot refresh font cache after rollback"
+        fi
+        if [[ -n $backup ]]; then
+            _font_run rm -rf -- "$backup" || return 1
+        fi
+    }
+    return 0
 }
 
 # ---------------------------------------------------------------- FantasqueSansMono (nerd-fonts)
@@ -273,11 +321,14 @@ function install_font_juliamono() {
         print -r -- "==> 关键符号是否由 JuliaMono 提供"
         local cp fams
         for cp in 23fa 23bf 23f1 280b 2733 26cf; do
-            fams="$(fc-list ":charset=${cp}" -f '%{family[0]}\n' 2>/dev/null | sort -u)"
-            if print -r -- "$fams" | grep -qi juliamono; then
+            if ! fams=$(fc-list ":charset=${cp}" -f '%{family[0]}\n'); then
+                print -u2 -r -- "fc-list failed for U+$cp"
+                return 1
+            fi
+            if [[ $'\n'${(L)fams}$'\n' == *$'\njuliamono\n'* ]]; then
                 printf '    U+%s  ✔ JuliaMono\n' "$cp"
             else
-                printf '    U+%s  ✘ 未提供 (候选: %s)\n' "$cp" "$(print -r -- "$fams" | head -1)"
+                printf '    U+%s  ✘ 未提供 (候选: %s)\n' "$cp" "${fams%%$'\n'*}"
             fi
         done
     } always {
