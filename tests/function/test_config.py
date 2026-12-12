@@ -160,34 +160,35 @@ class ConfigTests(unittest.TestCase):
         self.run_zsh('backup_linux_config "$1"', self.backup)
         self.assertEqual(json.loads((self.backup / "vim/coc-settings.json").read_text()), {})
 
-    def test_gdb_backup_ignores_interactive_aliases_and_match_options(self):
-        self.write(self.home / ".gdbinit", "sys.path.insert(0, '/usr/share/gcc/python')\n\n")
-        self.run_zsh('''
-            alias cat='cat -n'
-            source "$2" || exit 1
-            setopt bash_rematch
-            backup_linux_config "$1" || exit 2
-            [[ -o bash_rematch ]]
-        ''', self.backup, self.functions)
-        self.assertEqual((self.backup / "others/.gdbinit").read_text(),
-                         "sys.path.insert(0, '__GCC_PYTHON_PATH__')\n\n")
+    def test_linux_backup_skips_gdbinit(self):
+        self.write(self.home / ".gdbinit", "set history save off\n")
+        self.run_zsh('backup_linux_config "$1"', self.backup)
+        self.assertFalse((self.backup / "others/.gdbinit").exists())
 
-    def test_partial_gdb_transform_does_not_replace_previous_file(self):
-        self.write(self.root / "bin/cat", "#!/bin/sh\necho partial\nexit 1\n").chmod(0o755)
-        for operation in ("backup", "restore"):
-            with self.subTest(operation=operation):
-                src, dest = self.home / ".gdbinit", self.backup / "others/.gdbinit"
-                if operation == "restore":
-                    src, dest = dest, src
-                self.write(src, "sys.path.insert(0, '__GCC_PYTHON_PATH__')\n")
-                self.write(dest, "previous\n")
-                self.run_zsh('''
-                    PATH="$HOME/../bin:$PATH"
-                    sed() { print partial; return 1; }
-                    _find_gcc_python_path() { print /usr/share/gcc/python; }
-                ''' + operation + '_linux_config "$1"', self.backup, succeeds=False)
-                self.assertEqual(dest.read_text(), "previous\n")
-                self.assertEqual(list(dest.parent.iterdir()), [dest])
+    def test_linux_backup_preserves_gdb_template_for_restore(self):
+        live = self.write(self.home / ".gdbinit", "set history save off\n")
+        template = self.write(self.backup / "others/.gdbinit", "set history save on\n")
+        self.run_zsh('backup_linux_config "$1"', self.backup)
+        self.assertEqual(template.read_text(), "set history save on\n")
+        self.run_zsh('restore_linux_config "$1"', self.backup)
+        self.assertEqual(live.read_text(), "set history save on\n")
+        self.assertEqual(list(self.home.iterdir()), [live])
+
+    def test_gdb_restore_without_template_keeps_existing_file(self):
+        live = self.write(self.home / ".gdbinit", "set history save on\n")
+        self.run_zsh('restore_linux_config "$1"', self.backup)
+        self.assertEqual(live.read_text(), "set history save on\n")
+
+    def test_partial_gdb_restore_does_not_replace_previous_file(self):
+        self.write(self.backup / "others/.gdbinit", "sys.path.insert(0, '__GCC_PYTHON_PATH__')\n")
+        live = self.write(self.home / ".gdbinit", "previous\n")
+        self.run_zsh('''
+            sed() { print partial; return 1; }
+            _find_gcc_python_path() { print /usr/share/gcc/python; }
+            restore_linux_config "$1"
+        ''', self.backup, succeeds=False)
+        self.assertEqual(live.read_text(), "previous\n")
+        self.assertEqual(list(self.home.iterdir()), [live])
 
     def test_gdb_restore_only_looks_up_gcc_when_needed(self):
         src = self.write(self.backup / "others/.gdbinit", "set history save on\n")
@@ -202,7 +203,7 @@ class ConfigTests(unittest.TestCase):
         self.run_zsh(code, self.backup)
         self.assertEqual((self.home / ".gdbinit").read_text(), "sys.path.insert(0, '/gcc/python')\n")
 
-    def test_gcc_path_round_trip_keeps_python_and_sed_metacharacters(self):
+    def test_gcc_restore_keeps_python_and_sed_metacharacters(self):
         stored = self.backup / "others/.gdbinit"
         template = "sys.path.insert(0, '__GCC_PYTHON_PATH__')\n"
         for name in ("gcc-A&B", "gcc-A|B", "gcc-joe's", r"gcc-A\tools", "gcc-A\nB"):
@@ -213,10 +214,9 @@ class ConfigTests(unittest.TestCase):
                 printer.unlink()
                 statement = ast.parse((self.home / ".gdbinit").read_text()).body[0]
                 self.assertEqual(ast.literal_eval(statement.value.args[1]), str(printer.parents[2]))
-                self.run_zsh('backup_linux_config "$1"', self.backup)
                 self.assertEqual(stored.read_text(), template)
 
-    def test_nonstandard_gcc_printer_round_trip_preserves_other_imports(self):
+    def test_nonstandard_gcc_restore_preserves_other_imports(self):
         stored = self.backup / "others/.gdbinit"
         template = ("sys.path.insert(0, '/opt/tools/python')\n"
                     "sys.path.insert(0, '__GCC_PYTHON_PATH__')\n"
@@ -226,8 +226,10 @@ class ConfigTests(unittest.TestCase):
                 self.write(stored, template)
                 printer = self.write(self.share / name / "libstdcxx/v6/printers.py", "")
                 self.run_zsh('restore_linux_config "$1"', self.backup)
-                self.assertIn(name.split("/")[-1], (self.home / ".gdbinit").read_text())
-                self.run_zsh('find() { exit 1; }; backup_linux_config "$1"', self.backup)
+                restored = (self.home / ".gdbinit").read_text().splitlines()
+                self.assertEqual(restored[0], "sys.path.insert(0, '/opt/tools/python')")
+                self.assertIn(name.split("/")[-1], restored[1])
+                self.assertEqual(restored[2], "sys.path.insert(0, '/opt/debug')")
                 printer.unlink()
                 self.assertEqual(stored.read_text(), template)
 

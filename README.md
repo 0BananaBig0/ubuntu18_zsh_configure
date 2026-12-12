@@ -117,6 +117,11 @@ for file in *.zsh function/*.zsh; do zsh -n "$file" || exit 1; done
 
 The tests use temporary layouts, local Git remotes and offline font archives.
 
+`backup_linux_config` skips `~/.gdbinit` and leaves any existing
+`others/.gdbinit` template untouched. If the template exists,
+`restore_linux_config` replaces `~/.gdbinit` without keeping a backup copy.
+It substitutes the local GCC Python path for `__GCC_PYTHON_PATH__` when available.
+
 `backup_linux_config` and `restore_linux_config` use Python 3 when processing
 `coc-settings.json`. Backup removes the top-level `xml.java.home` setting.
 Restore adds it only if the active Java is missing or too old and discovery

@@ -435,40 +435,12 @@ sys.stdout.buffer.write(text.encode("utf-8"))
 PY
 }
 
-function _backup_gdbinit() {
-    emulate -L zsh
-    unsetopt bash_rematch
-    local text chunk directory MATCH MBEGIN MEND
-    local -a chunks match mbegin mend
-    local prefix="sys.path.insert(0, '" literal="^(/([^'\\\\]|\\\\.)*)'\\)"
-    # Keep trailing newlines through command substitution.
-    text=$(command cat -- "$1" && print -rn -- .) || return 1
-    chunks=("${(@ps:$prefix:)${text%.}}")
-    print -rn -- "$chunks[1]" || return 1
-    shift chunks
-    for chunk in "${chunks[@]}"; do
-        if [[ $chunk =~ $literal ]]; then
-            directory=${(g:e:)match[1]}
-            # Standard GCC paths remain portable even after the compiler is removed.
-            if [[ $directory == /*gcc*/python || -f "$directory/libstdcxx/v6/printers.py" ]]; then
-                chunk="__GCC_PYTHON_PATH__')${chunk[MEND+1,-1]}"
-            fi
-        fi
-        print -rn -- "$prefix$chunk" || return 1
-    done
-}
-
 function backup_linux_config() {
     local dest_dir="${1:-${HOME}/configuration_file}"
 
     if [[ ! -d "${dest_dir}" ]]; then
         mkdir -p "${dest_dir}" || return 1
     fi
-
-    [[ -f "${HOME}/.gdbinit" ]] && {
-        mkdir -p "${dest_dir}/others" || return 1
-        _write_config "${HOME}/.gdbinit" "${dest_dir}/others/.gdbinit" "" _backup_gdbinit || return 1
-    }
 
     [[ -f "${HOME}/.vim/coc-settings.json" ]] && {
         mkdir -p "${dest_dir}/vim" || return 1
