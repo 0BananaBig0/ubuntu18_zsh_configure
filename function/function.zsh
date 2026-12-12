@@ -75,20 +75,36 @@ function add_to_multiple_env_vars() {
 # Package directories arrive in reverse order to match repeated prepends.
 function _prepend_package_paths() {
     emulate -L zsh
-    local variable subdir prefix value
-    local -a additions existing
+    setopt extended_glob
+    unsetopt multibyte  # Count bytes, including for non-ASCII package paths.
+    local variable subdir prefix value previous=""
+    local -a candidates libraries additions existing
     for variable subdir in PATH bin LIBRARY_PATH lib LD_LIBRARY_PATH lib \
                            XDG_DATA_DIRS share C_INCLUDE_PATH include CPLUS_INCLUDE_PATH include; do
-        additions=()
-        for prefix in "$@"; do
-            [[ $prefix != *:* && -d "$prefix/$subdir" ]] && additions+=("$prefix/$subdir")
-        done
-        (( ${#additions} )) || continue
+        if [[ $subdir != "$previous" ]]; then
+            previous=$subdir
+            candidates=()
+            for prefix in "$@"; do
+                [[ $prefix != *:* && -d "$prefix/$subdir" ]] || continue
+                if [[ $subdir == lib ]]; then
+                    # Most Node lib directories contain only JavaScript. Stop at the first native library.
+                    libraries=("$prefix"/lib/*.(a|so|so.<->(.<->)#)(-.NY1))
+                    (( ${#libraries} )) || continue
+                fi
+                candidates+=("$prefix/$subdir")
+            done
+        fi
+        (( ${#candidates} )) || continue
         value=${(P)variable-}
         existing=("${(@s.:.)value}")
-        additions=("${(@)additions:|existing}")
+        additions=("${(@)candidates:|existing}")
         if (( ${#additions} )); then
             value="${(j.:.)additions}${value:+:$value}"
+            # Leave headroom under Linux's 128 KiB single-string limit on 4 KiB pages.
+            if (( ${#value} > 120 * 1024 )); then
+                print -u2 -r -- "Skipping package additions to $variable (over 120 KiB)"
+                continue
+            fi
         fi
         export "$variable=$value" || return 1
     done
@@ -508,6 +524,7 @@ function _codex_skills_checkout_status() {
 }
 
 _codex_skills_bootstrap() (
+    emulate -L zsh
     local repo_url=$1 destination=$PWD tmpdir tracked rel parent source filemode
     local -a missing conflicts modes pairs hashes links
     tmpdir=$(mktemp -d "${destination:h}/.skills-bootstrap.XXXXXX") || return 1
@@ -574,14 +591,16 @@ _codex_skills_bootstrap() (
 )
 
 function update_codex_skills() {
+    emulate -L zsh
     local msg="${1:-}"
     local repo_url="git@gitee.com:banana33/skills.git"
     (
-        local result changes ahead
+        local result changes ahead cloned=0
         mkdir -p -- "$CODEX_HOME" || exit 1
         _codex_skills_git_context || exit 1
         if [[ ! -e $CODEX_HOME/skills && ! -L $CODEX_HOME/skills ]]; then
             git clone -- "$repo_url" "$CODEX_HOME/skills" || exit 1
+            cloned=1
         fi
         cd -P -- "$CODEX_HOME/skills" || exit 1
         result=0
@@ -589,11 +608,17 @@ function update_codex_skills() {
         if (( result == 2 )); then
             _codex_skills_bootstrap "$repo_url" || exit 1
             _codex_skills_checkout_status || exit 1
+            cloned=1
             echo "Repository initialized successfully."
         elif (( result != 0 )); then
             exit "$result"
         fi
         if [[ -z "$msg" ]]; then
+            if (( cloned )); then
+                # A clone can succeed even if the remote has no usable default branch.
+                git rev-parse --verify --quiet HEAD >/dev/null || { print -u2 -- "No checked-out skills commit."; exit 1; }
+                exit 0
+            fi
             echo "No commit message provided, only executing git pull..."
             git pull || { echo "git pull failed"; exit 1; }
         else
@@ -627,7 +652,14 @@ function update_codex_skills() {
             fi
             if [[ -n "$changes" ]]; then
                 git add . || { echo "git add failed"; exit 1; }
-                git commit -m "$msg" || { echo "git commit failed"; exit 1; }
+                # Stash headers and dirty submodules can leave the parent index unchanged.
+                result=0
+                git diff --cached --quiet --ignore-submodules=none || result=$?
+                case $result in
+                    0) echo "No staged changes. Skipping commit." ;;
+                    1) git commit -m "$msg" || { echo "git commit failed"; exit 1; } ;;
+                    *) print -u2 -- "Cannot check staged changes."; exit 1 ;;
+                esac
             else
                 echo "No changes detected. Skipping add/commit."
             fi
@@ -641,6 +673,7 @@ function update_codex_skills() {
 }
 
 status_codex_skills() (
+    emulate -L zsh
     _codex_skills_git_context || return 1
     cd -P -- "$CODEX_HOME/skills" || return 1
     _codex_skills_checkout_status || return 1

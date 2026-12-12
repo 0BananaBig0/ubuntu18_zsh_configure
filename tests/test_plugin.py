@@ -29,6 +29,8 @@ class PluginTests(unittest.TestCase):
         text = PLUGIN.read_text()
         sections = []
         for start, end in (
+            ("# Set ROS melodic\n", "# Set MATLAB\n"),
+            ("# Set MATLAB\n", "# Set CUDA\n"),
             ("# Support wsl2 gui applications\n", "# Perl settings\n"),
             ("# Qt6 settings\n", "# Mentor  settings\n"),
             ("# Mentor  settings\n", "# Synopsys settings\n"),
@@ -42,7 +44,7 @@ class PluginTests(unittest.TestCase):
             sections.append(section.split(end, 1)[0])
         return "\n".join(sections).replace(
             "${HOME}", "${TEST_PREFIX}/home"
-        ).replace("/EDA/", "${TEST_PREFIX}/EDA/").replace(
+        ).replace("/opt/ros/", "${TEST_PREFIX}/opt/ros/").replace("/EDA/", "${TEST_PREFIX}/EDA/").replace(
             "/data/", "${TEST_PREFIX}/data/"
         )
 
@@ -163,7 +165,11 @@ class PluginTests(unittest.TestCase):
 
     def test_strict_startup_preserves_options_and_loop_variables(self):
         with tempfile.TemporaryDirectory() as scratch:
-            for options in ("nounset", "errexit", "nounset errexit", "nounset errexit errreturn pipefail"):
+            setup = Path(scratch) / "catkin_ws/devel/setup.zsh"
+            setup.parent.mkdir(parents=True)
+            setup.write_text("export CATKIN_SETUP_LOADED=yes\n")
+            for options in ("nounset", "errexit", "nounset errexit", "nounset errexit errreturn pipefail",
+                            "nobareglobqual", "nobareglobqual ksharrays", "ignorebraces"):
                 with self.subTest(options=options):
                     result = subprocess.run(
                         ["zsh", "-fc", '''
@@ -171,6 +177,8 @@ class PluginTests(unittest.TestCase):
                             unsetopt extended_glob
                             setopt ${=2}
                             source "$1"
+                            whence -w configure is_remote_ssh >/dev/null || exit 4
+                            [[ ${CATKIN_SETUP_LOADED-} == yes ]] || exit 5
                             [[ ! -o extended_glob && "$script" == original && "$dir" == original ]] || exit 2
                             for option in ${=2}; do [[ -o $option ]] || exit 3; done
                             print -rl -- "$PI_HOME" "$CARGO_HOME" "$XDG_CURRENT_DESKTOP"
@@ -181,6 +189,40 @@ class PluginTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, "")
                     self.assertEqual(result.stdout.splitlines(), [scratch + "/.local/.codex_home/pi", scratch + "/.cargo", "KDE"])
+
+    def test_readable_ros_setups_do_not_need_execute_permission(self):
+        with tempfile.TemporaryDirectory(prefix="ros paths ") as scratch:
+            root = Path(scratch)
+            for name in ("opt/ros/melodic", "home/catkin_ws/devel", "home/study_ws/devel"):
+                script = root / name / "setup.zsh"
+                script.parent.mkdir(parents=True)
+                script.write_text(f'print -r -- "{name}"\n')
+                script.chmod(0o644)
+            result = self.run_zsh('TEST_PREFIX="$1"; hostname() { print 127.0.0.1; }\n' +
+                                  self.startup_sections(only="# Set ROS melodic\n"), root)
+            self.assertEqual(result.splitlines(), ["opt/ros/melodic", "home/catkin_ws/devel", "home/study_ws/devel"])
+
+    def test_background_launchers_keep_argument_boundaries(self):
+        with tempfile.TemporaryDirectory(prefix="tool paths ") as scratch:
+            root = Path(scratch)
+            (root / "EDA/Synopsys/verdi/verdi").mkdir(parents=True)
+            for name in ("home/Polyspace/R2021a/bin/matlab", "bin/verdi"):
+                executable = root / name
+                executable.parent.mkdir(parents=True)
+                executable.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$OUT/${0##*/}.args"\n')
+                executable.chmod(0o755)
+            self.run_zsh('''TEST_PREFIX="$1"; export OUT="$1" PATH="$1/bin:$PATH"; setopt extended_glob
+                         alias matlab='${TEST_PREFIX}/home/Polyspace/R2021a/bin/matlab >/dev/null 2>&1 &'
+                         alias verdi="verdi -full64 &"
+                         '''
+                         + self.startup_sections(only="# Set MATLAB\n")
+                         + self.startup_sections(only="# Synopsys settings\n") + '''
+                eval 'matlab -batch "disp(1 + 2)"'
+                eval 'verdi -ssf "my trace.fsdb"'
+                wait
+            ''', root)
+            self.assertEqual((root / "matlab.args").read_text().splitlines(), ["-batch", "disp(1 + 2)"])
+            self.assertEqual((root / "verdi.args").read_text().splitlines(), ["-full64", "-ssf", "my trace.fsdb"])
 
     def test_desktop_selection_preserves_preset_and_recognizes_sessions(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -332,6 +374,7 @@ class PluginTests(unittest.TestCase):
             for name in ("a", "b", "c", "d", "e", "x:y"):
                 for subdir in ("bin", "lib", "include", "share"):
                     (modules / name / subdir).mkdir(parents=True)
+                (modules / name / "lib/libexample.so").touch()
             (modules / ".bin").mkdir()
             output = self.run_zsh('''
                 TEST_PREFIX="$1"; setopt extended_glob
@@ -353,6 +396,35 @@ class PluginTests(unittest.TestCase):
             for subdir in ("lib", "lib", "share", "include", "include"):
                 expected.append(":".join(str(modules / n / subdir) for n in "edcba"))
             self.assertEqual(output, expected)
+
+    def test_package_libraries_skip_javascript_only_directories(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for name, file in (("a", "liba.a"), ("b", "libb.so.1.2"), ("c", "index.js"),
+                               ("d", "parser.so.js"), ("e", "parser.so.1.js")):
+                (root / name / "lib").mkdir(parents=True)
+                (root / name / "lib" / file).touch()
+            result = self.run_zsh('''
+                unset LIBRARY_PATH LD_LIBRARY_PATH
+                _prepend_package_paths "$1"/*(-/NOn)
+                print -rl -- "$LIBRARY_PATH" "$LD_LIBRARY_PATH"
+            ''', root)
+            self.assertEqual(result.splitlines(), [f"{root}/b/lib:{root}/a/lib"] * 2)
+
+    def test_oversized_package_export_keeps_external_commands_working(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for index in range(600):
+                (root / ("p" * 200 + str(index)) / "lib").mkdir(parents=True)
+                (root / ("p" * 200 + str(index)) / "lib/libexample.so").touch()
+            result = self.run_zsh('''
+                export LIBRARY_PATH=initial LD_LIBRARY_PATH=initial
+                _prepend_package_paths "$1"/*(-/NOn) 2>"$1/warnings"
+                /usr/bin/true || exit 1
+                print -rl -- "$LIBRARY_PATH" "$LD_LIBRARY_PATH"
+            ''', root)
+            self.assertEqual(result.splitlines(), ["initial", "initial"])
+            self.assertIn("LIBRARY_PATH", (root / "warnings").read_text())
 
     def test_populated_startup_sections_keep_tools_without_duplicate_paths(self):
         with tempfile.TemporaryDirectory(prefix="zinit tools ") as scratch:

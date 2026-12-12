@@ -6,8 +6,8 @@ PLUGIN_DIR="${0:h}"
 
 # Keep optional-path failures, unset variables and loop counters local to startup.
 () {
-setopt localoptions extended_glob
-unsetopt nounset errexit errreturn
+setopt localoptions extended_glob bare_glob_qual
+unsetopt nounset errexit errreturn ksharrays ignorebraces
 local script dir p OS_PATH
 for script in "${PLUGIN_DIR}"/function/*.zsh(.N); do
     source "${script}"
@@ -81,23 +81,25 @@ fi
 
 
 # Set ROS melodic
-if [ -x "/opt/ros/melodic/setup.zsh" ]; then
-    source /opt/ros/melodic/setup.zsh
+if [[ -f /opt/ros/melodic/setup.zsh && -r /opt/ros/melodic/setup.zsh ]]; then
+    source "/opt/ros/melodic/setup.zsh"
     export ROS_HOSTNAME=$(hostname -I | awk '{print $1}')
     export ROS_MASTER_URI=http://${ROS_HOSTNAME}:11311
 fi
-if [ -x "${HOME}/catkin_ws/devel/setup.zsh" ]; then
-    source ${HOME}/catkin_ws/devel/setup.zsh
-fi
-if [ -x "${HOME}/study_ws/devel/setup.zsh" ]; then
-    source ${HOME}/study_ws/devel/setup.zsh
-fi
+for script in "${HOME}/catkin_ws/devel/setup.zsh" "${HOME}/study_ws/devel/setup.zsh"; do
+    if [[ -f "$script" && -r "$script" ]]; then
+        source "$script"
+    fi
+done
 
 
 
 # Set MATLAB
-if [ -d ${HOME}/Polyspace/R2021a/bin ]; then
-    alias matlab='${HOME}/Polyspace/R2021a/bin/matlab >/dev/null 2>&1 &'
+if [[ -x "${HOME}/Polyspace/R2021a/bin/matlab" ]]; then
+    (( $+aliases[matlab] )) && unalias matlab
+    function matlab {
+        "${HOME}/Polyspace/R2021a/bin/matlab" "$@" >/dev/null 2>&1 &
+    }
 fi
 
 
@@ -237,7 +239,10 @@ if [[ -d /EDA/Synopsys ]]; then
         export VERDI_HOME=$Synopsys_Dir/verdi/verdi
         add_to_env_var LD_LIBRARY_PATH "$VERDI_HOME/share/PLI/lib/LINUX64"
         export VERDI_DIR=$VERDI_HOME
-        alias verdi="verdi -full64 &"
+        (( $+aliases[verdi] )) && unalias verdi
+        function verdi {
+            command verdi -full64 "$@" &
+        }
     fi
     if [[ -d $Synopsys_Dir/scl/scl ]]; then
         export SCL_HOME=$Synopsys_Dir/scl/scl

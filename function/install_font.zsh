@@ -51,14 +51,14 @@ function _font_finalize() {
 
     print -r -- ""
     print -r -- "==> 验证"
-    _font_verify_files fc-list "$keyword" "$@"
+    _font_verify_files fc-list "$keyword" "$dest/" "$@"
 }
 
 # Check the archive before replacing fonts, then check the installed paths in the cache.
 function _font_verify_files() {
     emulate -L zsh
-    local query=$1 keyword=$2 output entry family file
-    shift 2
+    local query=$1 keyword=$2 prefix=$3 output entry family file
+    shift 3
     local -A recognized
     local -a found
     if [[ $query == fc-query ]]; then
@@ -67,7 +67,7 @@ function _font_verify_files() {
         output=$(fc-list -f '%{file}\t%{family}\n') || return 1
     fi
     for entry in "${(@f)output}"; do
-        [[ "$entry" == ?*$'\t'* ]] || continue
+        [[ "$entry" == "$prefix"?*$'\t'* ]] || continue
         file="${entry%$'\t'*}"
         family="${entry##*$'\t'}"
         family=",${(L)family},"
@@ -93,7 +93,7 @@ function _font_verify_files() {
 }
 
 # 安装: 把 ttfs 数组里的字体装到 dest
-function _font_install_to() {
+_font_install_to() (
     emulate -L zsh
     local dest="$1" keyword="$2" source target
     shift 2
@@ -111,23 +111,35 @@ function _font_install_to() {
     fi
     for source in "$@"; do
         target="$dest/${source:t}"
-        if [[ -L $source || ! -f $source || -L $target || ( -e $target && ! -f $target ) ||
-              -n ${seen[$target]-} ]]; then
+        if [[ -L $source || ! -f $source || -n ${seen[$target]-} ]]; then
             print -u2 -r -- "✘ 无效或重复的字体路径: $source -> $target"
             return 1
         fi
         seen[$target]=1
         files+=("$target")
+    done
+    _font_verify_files fc-query "$keyword" "" "$@" || return 1
+
+    print -r -- "==> 安装到 ${dest}"
+    _font_run mkdir -p -m 755 -- "$dest" || return 1
+    # Lock the directory itself. The subshell closes the descriptor after rollback or success.
+    local lock_fd
+    exec {lock_fd}< "$dest" || return 1
+    if ! command flock -n "$lock_fd"; then
+        print -u2 -r -- "Cannot lock font directory: $dest"
+        return 1
+    fi
+    for target in "${files[@]}"; do
+        if [[ -L $target || ( -e $target && ! -f $target ) ]]; then
+            print -u2 -r -- "✘ 无效的字体路径: $target"
+            return 1
+        fi
         if [[ -f $target ]]; then
             originals+=("$target")
         else
             added+=("$target")
         fi
     done
-    _font_verify_files fc-query "$keyword" "$@" || return 1
-
-    print -r -- "==> 安装到 ${dest}"
-    _font_run mkdir -p -m 755 -- "$dest" || return 1
     local backup="" complete=0
     if (( ${#originals} )); then
         backup=$(_font_run mktemp -d -- "$dest/.font-rollback.XXXXXXXX") || return 1
@@ -161,7 +173,7 @@ function _font_install_to() {
         fi
     }
     return 0
-}
+)
 
 # ---------------------------------------------------------------- FantasqueSansMono (nerd-fonts)
 

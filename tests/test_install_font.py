@@ -126,6 +126,13 @@ class FontTests(unittest.TestCase):
         self.assertIn("已识别 1 条", result.stdout)
         self.assertNotIn("/elsewhere/", result.stdout)
 
+    def test_finalize_excludes_another_directory_with_the_same_prefix(self):
+        result = self.run_zsh(r'''
+            fc-list() { printf '/tmp/font-old/face.ttf\tJuliaMono\n'; }
+            _font_finalize /tmp/font JuliaMono /tmp/font-old/face.ttf
+        ''')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
     def test_family_name_boundaries_and_nerd_font_variants(self):
         for family, function, expected in (
             ("JuliaMonopoly", "install_font_juliamono", 1),
@@ -292,6 +299,35 @@ class FontTests(unittest.TestCase):
                 self.assertEqual(list(dest.iterdir()), [original])
                 self.assertEqual(original.read_text(), "working")
 
+    def test_install_excludes_competing_writer_through_rollback_then_unlocks(self):
+        result = self.run_zsh(r'''
+            directory="$FONT_TEST_HOME/.local/share/fonts/JuliaMono"
+            regular="$FONT_TEST_ROOT/payload/JuliaMono-Regular.ttf"
+            good_list() { printf '%s\tJuliaMono\n' "$directory/JuliaMono-Regular.ttf"; }
+            fc-list() {
+                # Invoked in a subprocess while the first installer is verifying its copy.
+                fc-list() { good_list; }
+                if _font_install_to "$directory" JuliaMono "$regular"; then
+                    print overwritten > "$FONT_TEST_ROOT/overlap"
+                fi
+                return 1
+            }
+            rm() {
+                if command flock -n "$directory" true; then
+                    print unlocked > "$FONT_TEST_ROOT/overlap"
+                fi
+                command rm "$@"
+            }
+            _font_install_to "$directory" JuliaMono "$regular" && exit 2
+            [[ ! -e "$directory/JuliaMono-Regular.ttf" ]] || exit 3
+            fc-list() { good_list; }
+            _font_install_to "$directory" JuliaMono "$regular" || exit 4
+            command flock -n "$directory" true
+        ''')
+        self.assert_success(result)
+        self.assertFalse((self.root / "overlap").exists())
+        self.assertIn("lock", result.stderr.lower())
+
     def test_install_rolls_back_replaced_and_new_files(self):
         dest = self.fonts / "JuliaMono"
         dest.mkdir(parents=True)
@@ -397,7 +433,7 @@ class FontTests(unittest.TestCase):
     def test_python_zip_fallback_handles_apostrophe_in_path(self):
         binary_dir = self.root / "bin"
         binary_dir.mkdir()
-        for name in ("python3", "mkdir", "cp", "rm", "chmod", "chown", "grep", "sort"):
+        for name in ("python3", "mkdir", "cp", "rm", "chmod", "chown", "flock", "grep", "sort"):
             (binary_dir / name).symlink_to(shutil.which(name))
         result = self.run_zsh('PATH="$FONT_TEST_ROOT/bin"\ninstall_font_fantasque --user --only-regular')
         self.assert_success(result)

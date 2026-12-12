@@ -166,6 +166,57 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual(self.git(self.origin, "rev-parse", "main"), pending)
 
+    def test_retry_ignores_stash_metadata(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "config", "status.showStash", "true")
+        (self.skills / "same").write_text("ready")
+        self.git(self.skills, "commit", "-qam", "pending")
+        pending = self.git(self.skills, "rev-parse", "HEAD")
+        (self.skills / "same").write_text("unfinished")
+        self.git(self.skills, "stash")
+        result = self.update("retry")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), pending)
+        self.assertEqual(self.git(self.skills, "show", "stash:same"), b"unfinished")
+
+    def test_dirty_submodule_does_not_block_pending_push(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "submodule", "add", "-q", str(self.origin), "child")
+        self.git(self.skills, "commit", "-qm", "add child")
+        pending = self.git(self.skills, "rev-parse", "HEAD")
+        child = self.skills / "child/same"
+        child.write_text("unfinished")
+        result = self.update("retry")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), pending)
+        self.assertEqual(child.read_text(), "unfinished")
+
+    def test_index_comparison_failure_cannot_commit_or_publish(self):
+        self.assertEqual(self.update().returncode, 0)
+        (self.skills / "same").write_text("new")
+        wrapper = self.root / "git"
+        wrapper.write_text('#!/bin/sh\nif [ "$1" = diff ]; then exit 128; fi\nexec "$TEST_GIT" "$@"\n')
+        wrapper.chmod(0o755)
+        before = self.git(self.skills, "rev-parse", "HEAD")
+        result = self.update("upload", PATH=str(self.root) + os.pathsep + self.env["PATH"],
+                             TEST_GIT=shutil.which("git"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git(self.skills, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
+
+    def test_bootstrap_is_independent_of_caller_array_indexing(self):
+        self.skills.mkdir(parents=True)
+        (self.skills / "same").write_text("shared\n")
+        result = subprocess.run(["zsh", "-fc", '''
+            source "$1"
+            setopt ksharrays
+            update_codex_skills || exit 1
+            [[ -o ksharrays ]]
+        ''', "test", str(FUNCTIONS)], cwd=self.root, capture_output=True, text=True,
+            env={**self.env, "CODEX_HOME": str(self.home)}, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.skills / ".git").is_dir())
+
     def test_synchronized_clean_checkout_does_not_require_push_access(self):
         self.assertEqual(self.update().returncode, 0)
         self.git(self.skills, "remote", "set-url", "--push", "origin", str(self.root / "offline"))
@@ -428,10 +479,16 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         self.assertEqual(self.git(other, "rev-parse", "HEAD"), original)
 
     def test_absent_directory_is_cloned(self):
-        result = self.update()
+        result = self.update(GIT_TRACE="1")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("built-in: git pull", result.stderr)
         self.assertEqual(self.git(self.skills, "rev-parse", "--show-toplevel").decode().strip(),
                          str(self.skills.resolve()))
+        (self.source / "same").write_text("remote edit")
+        self.git(self.source, "commit", "-qam", "remote edit")
+        self.git(self.source, "push", "-q", str(self.origin), "main")
+        self.assertEqual(self.update().returncode, 0)
+        self.assertEqual((self.skills / "same").read_text(), "remote edit")
 
 
 if __name__ == "__main__":

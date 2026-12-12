@@ -24,6 +24,12 @@ Chinese equivalents. Invalid positions, missing directories and paths containing
 a colon return failure. `add_to_multiple_env_vars` skips missing optional
 subdirectories, including when `errexit` is enabled.
 
+For packages under `/data/bosios/node_modules`, startup adds a `lib` directory
+only when it contains a native library (`.a`, `.so` or a versioned `.so`).
+If adding package paths would grow an individual variable beyond 120 KiB,
+startup warns and keeps its previous value. This leaves room below Linux's
+128 KiB per-string limit on systems with 4 KiB pages.
+
 `clean_vim_undo` sources `~/.vim/vimrc` in headless Vim and deletes regular files
 last modified more than 30 days ago from every configured undo directory. It
 prints the number deleted, keeps newer files, symlinks and subdirectories, and
@@ -73,8 +79,11 @@ folder has its own `.hapi-log-cleanup` timestamp and lock. No cleanup runs
 when no interactive shell starts; use `clean_hapi_logs` to run it immediately.
 
 Use `status_codex_skills` to inspect the skills checkout, including new files.
-`update_codex_skills ''` pulls. Supplying a commit message also publishes local
-changes. After a failed push, rerun the upload with a message to publish the
+`update_codex_skills ''` pulls an existing checkout or initializes one without
+a second fetch. Supplying a commit message also publishes local changes.
+Only staged changes create a commit. Stash metadata and uncommitted changes
+inside submodules do not block a retry.
+After a failed push, rerun the upload with a message to publish the
 existing commit. Uploads require a checked-out branch with a remote upstream
 and a resolved index. The helper pushes only that branch to its upstream,
 even if the local branch has a different name or Git normally pushes all
@@ -82,6 +91,9 @@ matching branches.
 Finish or abort any pending merge, rebase, cherry-pick, revert or bisect first.
 
 The font installers use `fc-query` to check downloaded files before copying.
+They use `flock` from util-linux to lock the destination directory through
+verification and rollback. If another installation holds the lock, the
+second installer stops. Retry after the first finishes.
 If installation or cache verification fails, they restore the previous files
 and remove newly added fonts. If restoration fails, the error reports where
 the recovery copies remain.
