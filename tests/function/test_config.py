@@ -88,6 +88,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(original.read_text(), "set number\n")
         self.assertEqual(original.stat().st_mode & 0o777, 0o640)
 
+    def test_existing_config_directories_need_no_mkdir(self):
+        self.write(self.root / "bin/mkdir", "#!/bin/sh\necho unexpected mkdir >&2\nexit 1\n").chmod(0o755)
+        for operation in ("backup", "restore"):
+            with self.subTest(operation=operation):
+                live = self.write(self.home / ".vim/vimrc", "live\n")
+                saved = self.write(self.backup / "vim/vimrc", "saved\n")
+                self.run_zsh('PATH="$2:$PATH"; ' + operation + '_linux_config "$1"',
+                             self.backup, self.root / "bin")
+                expected = "live\n" if operation == "backup" else "saved\n"
+                self.assertEqual(live.read_text(), expected)
+                self.assertEqual(saved.read_text(), expected)
+
     def test_coc_backup_removes_only_the_top_level_java_home(self):
         for src in (
             '{"xml.java.home":"old","other":{"xml.java.home":"keep"}}',

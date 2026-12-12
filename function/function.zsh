@@ -294,6 +294,10 @@ function _find_latest_jdk() {
 
     local d java_bin canonical_java output ver best_ver
     local -A cached_versions homes_by_version
+    # Restore already rejected this executable, including its symlink aliases.
+    if [[ $1 == --compatible && -n $2 ]]; then
+        cached_versions[${2:P}]=""
+    fi
     for d in "${preferred[@]}" /usr/lib/jvm/*(N); do
         java_bin="$d/bin/java"
         [[ -x "$java_bin" ]] || java_bin="$d/jre/bin/java"
@@ -435,25 +439,27 @@ sys.stdout.buffer.write(text.encode("utf-8"))
 PY
 }
 
+function _ensure_config_dir() {
+    [[ -d "$1" ]] || command mkdir -p -- "$1"
+}
+
 function backup_linux_config() {
     local dest_dir="${1:-${HOME}/configuration_file}"
 
-    if [[ ! -d "${dest_dir}" ]]; then
-        mkdir -p "${dest_dir}" || return 1
-    fi
+    _ensure_config_dir "$dest_dir" || return 1
 
     [[ -f "${HOME}/.vim/coc-settings.json" ]] && {
-        mkdir -p "${dest_dir}/vim" || return 1
+        _ensure_config_dir "${dest_dir}/vim" || return 1
         _write_config "${HOME}/.vim/coc-settings.json" "${dest_dir}/vim/coc-settings.json" "" _coc_settings "" || return 1
     }
-    [[ -f "${HOME}/.vim/vimrc" ]] && { mkdir -p "${dest_dir}/vim" || return 1; cp -aTf "${HOME}/.vim/vimrc" "${dest_dir}/vim/vimrc" || return 1; }
-    [[ -d "${HOME}/.vim/.c_cpp" ]] && { mkdir -p "${dest_dir}/vim" || return 1; cp -af "${HOME}/.vim/.c_cpp" "${dest_dir}/vim/" || return 1; }
-    [[ -f "${HOME}/.zshrc" ]] && { mkdir -p "${dest_dir}/shell" || return 1; cp -af "${HOME}/.zshrc" "${dest_dir}/shell/" || return 1; }
-    [[ -f "${HOME}/.oh-my-zsh/custom/ys_modified.zsh-theme" ]] && { mkdir -p "${dest_dir}/shell" || return 1; cp -af "${HOME}/.oh-my-zsh/custom/ys_modified.zsh-theme" "${dest_dir}/shell/" || return 1; }
-    [[ -f "${HOME}/.config/nvim/init.vim" ]] && { mkdir -p "${dest_dir}/vim" || return 1; cp -af "${HOME}/.config/nvim/init.vim" "${dest_dir}/vim/" || return 1; }
-    [[ -f "${HOME}/.tessent_startup" ]] && { mkdir -p "${dest_dir}/others" || return 1; cp -af "${HOME}/.tessent_startup" "${dest_dir}/others/" || return 1; }
-    [[ -f "${HOME}/.config/fontconfig/fonts.conf" ]] && { mkdir -p "${dest_dir}/linux" || return 1; cp -af "${HOME}/.config/fontconfig/fonts.conf" "${dest_dir}/linux/" || return 1; }
-    [[ -f "${HOME}/.config/gtk-3.0/settings.ini" ]] && { mkdir -p "${dest_dir}/linux/gtk-3.0" || return 1; cp -af "${HOME}/.config/gtk-3.0/settings.ini" "${dest_dir}/linux/gtk-3.0/" || return 1; }
+    [[ -f "${HOME}/.vim/vimrc" ]] && { _ensure_config_dir "${dest_dir}/vim" || return 1; cp -aTf "${HOME}/.vim/vimrc" "${dest_dir}/vim/vimrc" || return 1; }
+    [[ -d "${HOME}/.vim/.c_cpp" ]] && { _ensure_config_dir "${dest_dir}/vim" || return 1; cp -af "${HOME}/.vim/.c_cpp" "${dest_dir}/vim/" || return 1; }
+    [[ -f "${HOME}/.zshrc" ]] && { _ensure_config_dir "${dest_dir}/shell" || return 1; cp -af "${HOME}/.zshrc" "${dest_dir}/shell/" || return 1; }
+    [[ -f "${HOME}/.oh-my-zsh/custom/ys_modified.zsh-theme" ]] && { _ensure_config_dir "${dest_dir}/shell" || return 1; cp -af "${HOME}/.oh-my-zsh/custom/ys_modified.zsh-theme" "${dest_dir}/shell/" || return 1; }
+    [[ -f "${HOME}/.config/nvim/init.vim" ]] && { _ensure_config_dir "${dest_dir}/vim" || return 1; cp -af "${HOME}/.config/nvim/init.vim" "${dest_dir}/vim/" || return 1; }
+    [[ -f "${HOME}/.tessent_startup" ]] && { _ensure_config_dir "${dest_dir}/others" || return 1; cp -af "${HOME}/.tessent_startup" "${dest_dir}/others/" || return 1; }
+    [[ -f "${HOME}/.config/fontconfig/fonts.conf" ]] && { _ensure_config_dir "${dest_dir}/linux" || return 1; cp -af "${HOME}/.config/fontconfig/fonts.conf" "${dest_dir}/linux/" || return 1; }
+    [[ -f "${HOME}/.config/gtk-3.0/settings.ini" ]] && { _ensure_config_dir "${dest_dir}/linux/gtk-3.0" || return 1; cp -af "${HOME}/.config/gtk-3.0/settings.ini" "${dest_dir}/linux/gtk-3.0/" || return 1; }
     return 0
 }
 
@@ -501,12 +507,17 @@ function restore_linux_config() {
     }
 
     [[ -f "${src_dir}/vim/coc-settings.json" ]] && {
-        mkdir -p "${HOME}/.vim" || return 1
+        _ensure_config_dir "${HOME}/.vim" || return 1
         local target_file="${HOME}/.vim/coc-settings.json" jdk_home=""
         local src_file="${src_dir}/vim/coc-settings.json"
 
         if ! _check_java_version; then
-            jdk_home=$(_find_latest_jdk --compatible) || {
+            local checked_java=""
+            if (( ! ${+functions[java]} && ! ${+aliases[java]} )); then
+                # The command hash can omit earlier relative PATH entries.
+                checked_java=$(builtin whence -p java) || checked_java=""
+            fi
+            jdk_home=$(_find_latest_jdk --compatible "$checked_java") || {
                 # No suitable JVM is optional. A failed version comparison is not.
                 (( $? == 1 )) || return 1
                 jdk_home=""
@@ -515,27 +526,27 @@ function restore_linux_config() {
         _write_config "$src_file" "$target_file" 644 _coc_settings "$jdk_home" || return 1
     }
 
-    [[ -f "${src_dir}/vim/vimrc" ]] && { mkdir -p "${HOME}/.vim" || return 1; cp -aTf "${src_dir}/vim/vimrc" "${HOME}/.vim/vimrc" || return 1; }
+    [[ -f "${src_dir}/vim/vimrc" ]] && { _ensure_config_dir "${HOME}/.vim" || return 1; cp -aTf "${src_dir}/vim/vimrc" "${HOME}/.vim/vimrc" || return 1; }
     [[ -d "${src_dir}/vim/.c_cpp" ]] && {
-        mkdir -p "${HOME}/.vim" || return 1
+        _ensure_config_dir "${HOME}/.vim" || return 1
         cp -af "${src_dir}/vim/.c_cpp" "${HOME}/.vim/" || return 1
     }
     [[ -f "${src_dir}/shell/.zshrc" ]] && { cp -af "${src_dir}/shell/.zshrc" "${HOME}/" || return 1; }
     [[ -f "${src_dir}/shell/ys_modified.zsh-theme" ]] && {
-        mkdir -p "${HOME}/.oh-my-zsh/custom" || return 1
+        _ensure_config_dir "${HOME}/.oh-my-zsh/custom" || return 1
         cp -af "${src_dir}/shell/ys_modified.zsh-theme" "${HOME}/.oh-my-zsh/custom/" || return 1
     }
     [[ -f "${src_dir}/vim/init.vim" ]] && {
-        mkdir -p "${HOME}/.config/nvim" || return 1
+        _ensure_config_dir "${HOME}/.config/nvim" || return 1
         cp -af "${src_dir}/vim/init.vim" "${HOME}/.config/nvim/" || return 1
     }
     [[ -f "${src_dir}/others/.tessent_startup" ]] && { cp -af "${src_dir}/others/.tessent_startup" "${HOME}/" || return 1; }
     [[ -f "${src_dir}/linux/fonts.conf" ]] && {
-        mkdir -p "${HOME}/.config/fontconfig" || return 1
+        _ensure_config_dir "${HOME}/.config/fontconfig" || return 1
         cp -af "${src_dir}/linux/fonts.conf" "${HOME}/.config/fontconfig/" || return 1
     }
     [[ -f "${src_dir}/linux/gtk-3.0/settings.ini" ]] && {
-        mkdir -p "${HOME}/.config/gtk-3.0" || return 1
+        _ensure_config_dir "${HOME}/.config/gtk-3.0" || return 1
         cp -af "${src_dir}/linux/gtk-3.0/settings.ini" "${HOME}/.config/gtk-3.0/" || return 1
     }
     return 0

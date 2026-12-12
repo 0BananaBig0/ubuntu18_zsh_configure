@@ -139,6 +139,49 @@ class JavaTests(unittest.TestCase):
         self.run_function(code, java_bin=modern / "bin/java")
         self.assertEqual(json.loads(restored.read_text()), json.loads(saved.read_text()))
 
+    def test_restore_probes_active_java_once_per_call_across_symlinks(self):
+        saved = self.root / "backup/vim/coc-settings.json"
+        saved.parent.mkdir(parents=True)
+        saved.write_text("{}")
+        old = self.jvm / "java-latest"
+        binary = self.java(old, 'openjdk version "1.8.0_452"')
+        (self.jvm / "default-java").symlink_to(old, target_is_directory=True)
+        active = self.root / "bin/java"
+        active.parent.mkdir()
+        active.symlink_to(binary)
+        modern = self.jvm / "java-17"
+        self.java(modern, 'openjdk version "17"')
+        (old / "lib").mkdir()
+        (modern / "link").symlink_to(old / "lib", target_is_directory=True)
+        for entry in (str(active.parent), "bin", str(modern / "link/../bin")):
+            with self.subTest(path_entry=entry):
+                code = 'HOME=' + shlex.quote(str(self.root)) + '''
+                    cd "$HOME" || exit 1
+                    PATH="$1:$HOME/jvm/java-17/bin:$PATH"
+                    repeat 2 { restore_linux_config "$HOME/backup" || exit 1; }
+                '''
+                self.run_function(code, java_bin=Path(entry) / "java")
+                restored = json.loads((self.root / ".vim/coc-settings.json").read_text())
+                self.assertEqual(restored, {"xml.java.home": str(modern)})
+                for home in (old, modern):
+                    calls = home / "invocations"
+                    self.assertEqual(calls.read_text().splitlines(), ["called", "called"])
+                    calls.unlink()
+
+    def test_restore_does_not_confuse_a_java_function_with_the_path_binary(self):
+        saved = self.root / "backup/vim/coc-settings.json"
+        saved.parent.mkdir(parents=True)
+        saved.write_text("{}")
+        modern = self.jvm / "java-17"
+        binary = self.java(modern, 'openjdk version "17"')
+        code = 'HOME=' + shlex.quote(str(self.root)) + '''
+            java() { print -r -- 'openjdk version "1.8.0_452"'; }
+            restore_linux_config "$HOME/backup"
+        '''
+        self.run_function(code, java_bin=binary)
+        restored = json.loads((self.root / ".vim/coc-settings.json").read_text())
+        self.assertEqual(restored["xml.java.home"], str(modern))
+
     def test_latest_symlink_keeps_original_fallback_behavior(self):
         older = self.jvm / "java-17"
         self.java(older, 'openjdk version "17.0.15"')
