@@ -153,7 +153,7 @@ fi
 
 
 # Support wsl2 gui applications
-if grep -q WSL2 /proc/version; then
+if [[ -r /proc/version && "$(< /proc/version)" == *WSL2* ]]; then
     if is_remote_ssh; then
         export DISPLAY="${DISPLAY:-localhost:10.0}"
     else

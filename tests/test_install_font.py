@@ -77,9 +77,10 @@ class FontTests(unittest.TestCase):
         for count in range(4):
             with self.subTest(count=count):
                 lines = "\n".join(f"/tmp/font-test/face {i}.ttf\tFantasqueSansMono" for i in range(count))
+                expected = " ".join(f'"/tmp/font-test/face {i}.ttf"' for i in range(max(count, 1)))
                 result = self.run_zsh(
                     'fc-list() { print -r -- "' + lines + '"; }\n'
-                    '_font_finalize /tmp/font-test FantasqueSansMono'
+                    f'_font_finalize /tmp/font-test FantasqueSansMono {expected}'
                 )
                 self.assertEqual(result.returncode, 0 if count else 1, result.stdout)
                 self.assertEqual("已识别" in result.stdout, bool(count), result.stdout)
@@ -92,7 +93,7 @@ class FontTests(unittest.TestCase):
                     "$FONT_TEST_ROOT/JuliaMono-old/JuliaMono.ttf" JuliaMono \
                     "$FONT_TEST_ROOT/JuliaMono/JuliaMono.ttf" Other
             }
-            _font_finalize "$FONT_TEST_ROOT/JuliaMono" JuliaMono
+            _font_finalize "$FONT_TEST_ROOT/JuliaMono" JuliaMono "$FONT_TEST_ROOT/JuliaMono/JuliaMono.ttf"
         ''')
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("已识别", result.stdout)
@@ -104,11 +105,29 @@ class FontTests(unittest.TestCase):
                     '/elsewhere/JuliaMono.ttf' JuliaMono \
                     "$FONT_TEST_ROOT/with spaces/face.ttf" juliamono
             }
-            _font_finalize "$FONT_TEST_ROOT/with spaces" JuliaMono
+            _font_finalize "$FONT_TEST_ROOT/with spaces" JuliaMono "$FONT_TEST_ROOT/with spaces/face.ttf"
         ''')
         self.assert_success(result)
         self.assertIn("已识别 1 条", result.stdout)
         self.assertNotIn("/elsewhere/", result.stdout)
+
+    def test_family_name_boundaries_and_nerd_font_variants(self):
+        for family, function, expected in (
+            ("JuliaMonopoly", "install_font_juliamono", 1),
+            ("FantasqueSansMystery", "install_font_fantasque", 1),
+            ("FantasqueSansM Nerd Font Mono", "install_font_fantasque", 0),
+            ("Other,JuliaMono", "install_font_juliamono", 0),
+        ):
+            with self.subTest(family=family):
+                result = self.run_zsh(r'''
+                    fc-list() {
+                        local file
+                        for file in "$FONT_TEST_HOME/.local/share/fonts"/**/*.ttf(N); do
+                            printf '%s\t%s\n' "$file" "''' + family + '''"
+                        done
+                    }
+                ''' + function + " --user --only-regular")
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_finalize_propagates_cache_and_font_query_failures(self):
         for failure in ("fc-cache", "fc-list", "restorecon"):
@@ -116,22 +135,43 @@ class FontTests(unittest.TestCase):
                 result = self.run_zsh('''
                     fc-list() { print -r -- '/tmp/font-test/face.ttf\tJuliaMono'; }
                 ''' + failure + '''() { print -r -- '/tmp/font-test/face.ttf\tJuliaMono'; return 1; }
-                    _font_finalize /tmp/font-test JuliaMono
+                    _font_finalize /tmp/font-test JuliaMono /tmp/font-test/face.ttf
                 ''')
                 self.assertNotEqual(result.returncode, 0, result.stdout)
 
     def test_labels_are_repaired_before_refreshing_destination(self):
         result = self.run_zsh('''
-            restorecon() { print -r -- restored > "$FONT_TEST_ROOT/labels"; }
+            restorecon() { print -rl -- "$@" > "$FONT_TEST_ROOT/labels"; }
             fc-cache() {
                 [[ -f "$FONT_TEST_ROOT/labels" && "${@[-1]}" == /tmp/font-test ]] || return 1
                 print -r -- refreshed > "$FONT_TEST_ROOT/cache"
             }
             fc-list() { print -r -- '/tmp/font-test/face.ttf\tJuliaMono'; }
-            _font_finalize /tmp/font-test JuliaMono
+            _font_finalize /tmp/font-test JuliaMono /tmp/font-test/face.ttf
         ''')
         self.assert_success(result)
         self.assertTrue((self.root / "cache").exists())
+        self.assertEqual((self.root / "labels").read_text().splitlines(),
+                         ["/tmp/font-test", "/tmp/font-test/face.ttf"])
+
+    def test_every_selected_font_must_be_recognized_by_family(self):
+        for family, function in (("JuliaMono", "install_font_juliamono"),
+                                 ("FantasqueSansMono", "install_font_fantasque")):
+            dest = self.fonts / family
+            dest.mkdir(parents=True)
+            (dest / f"{family}-Bold.ttf").touch()
+            for options in (" --only-regular", ""):
+                with self.subTest(family=family, options=options):
+                    result = self.run_zsh(r'''
+                        fc-list() {
+                            local dir="$FONT_TEST_HOME/.local/share/fonts/''' + family + r'''"
+                            printf '%s\t%s\n' "$dir/$dir:t-Bold.ttf" "$dir:t" \
+                                "$dir/$dir:t-Regular.ttf" Other
+                        }
+                    ''' + function + " --user" + options)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f"{family}-Regular.ttf", result.stderr)
+                    self.assertFalse(self.work.exists())
 
     def test_both_installers_copy_regular_fonts_and_cleanup(self):
         for family, function in (("FantasqueSansMono", "install_font_fantasque"), ("JuliaMono", "install_font_juliamono")):
@@ -180,10 +220,50 @@ class FontTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 3)
                 self.assertNotIn("download-started", result.stdout)
 
+    def test_preflight_refuses_unsafe_paths_before_copying_any_files(self):
+        outside = self.root / "outside"
+        outside.write_text("private")
+        outside.chmod(0o600)
+        for kind in ("directory-link", "file-link", "directory", "source-link"):
+            with self.subTest(kind=kind):
+                dest = self.root / kind
+                if kind == "directory-link":
+                    dest.symlink_to(self.root, target_is_directory=True)
+                else:
+                    dest.mkdir()
+                second = self.payload / "JuliaMono-Regular.ttf"
+                if kind == "file-link":
+                    (dest / second.name).symlink_to(outside)
+                elif kind == "directory":
+                    (dest / second.name).mkdir()
+                elif kind == "source-link":
+                    second.unlink()
+                    second.symlink_to(outside)
+                result = self.run_zsh('''
+                    _font_install_to "$FONT_TEST_ROOT/''' + kind + '''" JuliaMono \
+                        "$FONT_TEST_ROOT/payload"/JuliaMono-*.ttf
+                ''')
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((dest / "JuliaMono-Bold.ttf").exists())
+                self.assertEqual(outside.read_text(), "private")
+                self.assertEqual(outside.stat().st_mode & 0o777, 0o600)
+
+    def test_install_does_not_modify_unrelated_fonts_or_hardlinks(self):
+        dest = self.fonts / "JuliaMono"
+        dest.mkdir(parents=True)
+        unrelated = dest / "old.ttf"
+        unrelated.write_text("private")
+        unrelated.chmod(0o600)
+        (dest / "JuliaMono-Regular.ttf").hardlink_to(unrelated)
+        self.assert_success(self.run_zsh("install_font_juliamono --user --only-regular"))
+        self.assertEqual(unrelated.read_text(), "private")
+        self.assertEqual(unrelated.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((dest / "JuliaMono-Regular.ttf").read_text(), "font fixture")
+
     def test_permission_failures_are_reported(self):
         result = self.run_zsh('''
             chmod() { return 1; }
-            _font_install_to "$FONT_TEST_ROOT/destination" "$FONT_TEST_ROOT/payload/JuliaMono-Regular.ttf"
+            _font_install_to "$FONT_TEST_ROOT/destination" JuliaMono "$FONT_TEST_ROOT/payload/JuliaMono-Regular.ttf"
         ''')
         self.assertNotEqual(result.returncode, 0, result.stdout)
 

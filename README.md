@@ -5,9 +5,24 @@ a personal zsh configure only for using zinit to execute the source commands.
 The plugin and its functions require Zsh. Exported environment variables carry
 over when starting Bash, but functions and aliases do not.
 
+To compile the plugin and its helpers during installation and updates, use
+the following Zinit settings in `~/.zshrc`. The explicit compile list includes
+the main plugin because it replaces Zinit's default selection.
+
+```zsh
+if [[ -o interactive && -z ${ZSH_EXECUTION_STRING-} ]]; then
+    zinit ice wait='1' lucid compile'*.plugin.zsh;function/*.zsh'
+else
+    zinit ice lucid compile'*.plugin.zsh;function/*.zsh'
+fi
+zinit light 0BananaBig0/ubuntu18_zsh_configure
+```
+
 `add_to_env_var` adds existing directories once, preserving the position of any
 entry already present. It accepts `before` (default), `after`, and the existing
-Chinese equivalents. Invalid positions and missing directories return failure.
+Chinese equivalents. Invalid positions, missing directories and paths containing
+a colon return failure. `add_to_multiple_env_vars` skips missing optional
+subdirectories, including when `errexit` is enabled.
 
 `clean_vim_undo` sources `~/.vim/vimrc` in headless Vim and deletes regular files
 last modified more than 30 days ago from every configured undo directory. It
@@ -60,27 +75,18 @@ when no interactive shell starts; use `clean_hapi_logs` to run it immediately.
 Use `status_codex_skills` to inspect the skills checkout, including new files.
 `update_codex_skills ''` pulls. Supplying a commit message also publishes local
 changes. After a failed push, rerun the upload with a message to publish the
-existing commit.
+existing commit. Uploads require a checked-out branch and a resolved index.
+Finish or abort any pending merge, rebase, cherry-pick, revert or bisect first.
 
-Run the regression checks with Zsh and Python 3:
+Run the regression checks from the repository root with Zsh and Python 3.
 
 ```sh
-python3 tests/test_plugin.py
-python3 tests/test_java.py
-python3 tests/function/test_clean_vim_undo.py
-python3 tests/function/test_clean_vim_undo_weekly.py
-python3 tests/function/test_clean_hapi_logs.py
-python3 tests/function/test_codex_profile_hooks.py
-python3 tests/function/test_hapi_codex.py
-python3 tests/function/test_update_codex_skills.py
-zsh -n ubuntu18_zsh_configure.plugin.zsh
-zsh -n function/function.zsh
-zsh -n function/clean_vim_undo.zsh
-zsh -n function/clean_hapi_logs.zsh
+python3 -B -m unittest discover -s tests
+python3 -B -m unittest discover -s tests/function
+for file in *.zsh function/*.zsh; do zsh -n "$file" || exit 1; done
 ```
 
-The tests exercise environment updates, project-root discovery, and optional
-startup sections using temporary installation layouts.
+The tests use temporary layouts, local Git remotes and offline font archives.
 
 Java discovery retains the existing `/usr/lib/jvm` search, preference for real
 directories containing `latest`, `bin/java` and `jre/bin/java` support, and

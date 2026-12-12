@@ -5,6 +5,10 @@
 # #                         08/06/2026-Thu-00:01:01                          # #
 # ############################################################################ #
 # Define some functions:
+function _valid_env_position() {
+    [[ $1 == (before|前面|前|after|后面|后) ]]
+}
+
 # 函数：安全地添加路径到环境变量
 # 参数：
 #   $1: 环境变量名称 (如 PATH, LD_LIBRARY_PATH)
@@ -15,15 +19,12 @@ function add_to_env_var() {
     local new_path="$2"
     local position="${3:-before}"
 
-    # 判断路径是否存在
-    if [[ ! -d "$new_path" ]]; then
+    # 冒号是路径列表分隔符，不能作为单个路径的一部分。
+    if [[ "$new_path" == *:* || ! -d "$new_path" ]]; then
         return 1
     fi
 
-    case "$position" in
-        before|前面|前|after|后面|后) ;;
-        *) return 1 ;;
-    esac
+    _valid_env_position "$position" || return 1
 
     # zsh 原生间接引用方式
     local current_value="${(P)var_name-}"
@@ -58,18 +59,17 @@ function add_to_env_var() {
 function add_to_multiple_env_vars() {
     local new_path="$1"
     local position="${2:-before}"
-    if [[ ! -d "${new_path}" ]]; then
-        return 0
-    fi
-    add_to_env_var "PATH" "${new_path}/bin" "${position}"
-    add_to_env_var "LIBRARY_PATH" "${new_path}/lib" "${position}"
-    add_to_env_var "LD_LIBRARY_PATH" "${new_path}/lib" "${position}"
-    add_to_env_var "XDG_DATA_DIRS" "${new_path}/share" "${position}"
-    if [[ "${new_path}" == "/usr" || "${new_path}" == "/usr/local" ]]; then
-        return 0
-    fi
-    add_to_env_var "C_INCLUDE_PATH" "${new_path}/include" "${position}"
-    add_to_env_var "CPLUS_INCLUDE_PATH" "${new_path}/include" "${position}"
+    _valid_env_position "$position" || return 1
+    [[ "$new_path" != *:* ]] || return 1
+    [[ -d "$new_path" ]] || return 0
+    local variable subdir
+    for variable subdir in PATH bin LIBRARY_PATH lib LD_LIBRARY_PATH lib \
+                           XDG_DATA_DIRS share C_INCLUDE_PATH include CPLUS_INCLUDE_PATH include; do
+        [[ $subdir == include && ( $new_path == /usr || $new_path == /usr/local ) ]] && continue
+        [[ -d "$new_path/$subdir" ]] || continue
+        add_to_env_var "$variable" "$new_path/$subdir" "$position" || return 1
+    done
+    return 0
 }
 
 
@@ -473,9 +473,9 @@ function _codex_skills_checkout_status() {
     return 0
 }
 
-function _codex_skills_bootstrap() (
+_codex_skills_bootstrap() (
     local repo_url=$1 destination=$PWD tmpdir tracked rel parent source filemode
-    local -a missing conflicts modes pairs hashes
+    local -a missing conflicts modes pairs hashes links
     tmpdir=$(mktemp -d "${destination:h}/.skills-bootstrap.XXXXXX") || return 1
     trap 'rm -rf -- "$tmpdir"' EXIT
     git clone --no-checkout -- "$repo_url" "$tmpdir" || return 1
@@ -484,9 +484,7 @@ function _codex_skills_bootstrap() (
         git read-tree HEAD && git checkout-index --all && git ls-files -z
     ) || return 1
     filemode=$(git -C "$tmpdir" config --bool --get core.filemode) || return 1
-    if [[ $filemode == true ]]; then
-        zmodload -F zsh/stat b:zstat || return 1
-    fi
+    zmodload -F zsh/stat b:zstat || return 1
     for rel in "${(@0)tracked}"; do
         [[ -n $rel ]] || continue
         source="$tmpdir/$rel"
@@ -499,9 +497,8 @@ function _codex_skills_bootstrap() (
         elif [[ ! -e $rel && ! -L $rel ]]; then
             missing+=("$rel")
         elif [[ -L $rel && -L $source ]]; then
-            if [[ $(readlink -z -- "$rel") != "$(readlink -z -- "$source")" ]]; then
-                conflicts+=("$rel")
-            fi
+            zstat -L -A links +link -- "$rel" "$source" || return 1
+            [[ ${links[1]} == "${links[2]}" ]] || conflicts+=("$rel")
         elif [[ ! -L $rel && ! -L $source && -d $rel && -d $source ]]; then
             continue  # An existing submodule is outside this checkout's file installation.
         elif [[ ! -L $rel && ! -L $source && -f $rel && -f $source ]]; then
@@ -567,7 +564,24 @@ function update_codex_skills() {
             git pull || { echo "git pull failed"; exit 1; }
         else
             echo "Executing full git workflow..."
-            changes=$(git status --porcelain --untracked-files=normal) || { echo "git status failed"; exit 1; }
+            local gitdir operation
+            gitdir=$(git rev-parse --absolute-git-dir) || exit 1
+            for operation in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_START sequencer; do
+                if [[ -e "$gitdir/$operation" ]]; then
+                    print -u2 -- "Cannot upload skills during a Git operation (${(L)operation}). Finish or abort it first."
+                    exit 1
+                fi
+            done
+            if ! git symbolic-ref -q HEAD >/dev/null; then
+                print -u2 -- "Cannot upload skills from a detached HEAD. Switch to a branch first."
+                exit 1
+            fi
+            changes=$(git status --porcelain=v2 --untracked-files=normal) || { echo "git status failed"; exit 1; }
+            # Porcelain v2 uses a 'u' record for each unmerged path.
+            if [[ $'\n'$changes == *$'\nu '* ]]; then
+                print -u2 -- "Cannot upload skills with unmerged files. Resolve conflicts first."
+                exit 1
+            fi
             if [[ -n "$changes" ]]; then
                 git add . || { echo "git add failed"; exit 1; }
                 git commit -m "$msg" || { echo "git commit failed"; exit 1; }
@@ -583,7 +597,7 @@ function update_codex_skills() {
     )
 }
 
-function status_codex_skills() (
+status_codex_skills() (
     _codex_skills_git_context || return 1
     cd -P -- "$CODEX_HOME/skills" || return 1
     _codex_skills_checkout_status || return 1

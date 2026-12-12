@@ -37,10 +37,12 @@ function _font_finalize() {
     emulate -L zsh
     setopt pipefail
     local dest="$1" keyword="$2"
+    shift 2
+    (( $# )) || return 1
 
     if command -v restorecon >/dev/null 2>&1; then
         print -r -- "==> 修复 SELinux 上下文"
-        _font_run restorecon -R "$dest" || return 1
+        _font_run restorecon "$dest" "$@" || return 1
     fi
 
     print -r -- ""
@@ -49,19 +51,28 @@ function _font_finalize() {
 
     print -r -- ""
     print -r -- "==> 验证"
-    local output entry family
+    local output entry family file
+    local -A recognized
     local -a found
     output=$(fc-list -f '%{file}\t%{family}\n') || return 1
     for entry in "${(@f)output}"; do
         [[ "$entry" == "$dest/"*$'\t'* ]] || continue
+        file="${entry%$'\t'*}"
         family="${entry##*$'\t'}"
-        [[ "${(L)family}" == *"${(L)keyword}"* ]] && found+=("$entry")
+        family=",${(L)family},"
+        # Fontconfig lists aliases separated by commas. Nerd Fonts shortens FantasqueSansMono.
+        if [[ $family == *",${(L)keyword},"* ||
+              ( $keyword == FantasqueSansMono && $family == *,fantasquesans(m|mono)" nerd font"(","|" mono,"|" propo,")* ) ]]; then
+            recognized[$file]="$entry"
+        fi
     done
-    if (( ! ${#found} )); then
-        print -u2 -r -- "✘ fontconfig 没识别到 ${keyword}。请检查:"
-        print -u2 -r -- "    ls -lZ ${(q)dest} | head"
-        return 1
-    fi
+    for file in "$@"; do
+        if [[ -z ${recognized[$file]-} ]]; then
+            print -u2 -r -- "✘ fontconfig 没识别到 ${keyword}: $file"
+            return 1
+        fi
+        found+=("${recognized[$file]}")
+    done
     print -r -- "✔ 已识别 ${#found} 条:"
     print -r -- "    ${found[1]}"
     (( ${#found} > 1 )) && print -r -- "    ${found[2]}"
@@ -72,27 +83,36 @@ function _font_finalize() {
 # 安装: 把 ttfs 数组里的字体装到 dest
 function _font_install_to() {
     emulate -L zsh
-    local dest="$1"
-    shift
-    local -a ttfs
-    ttfs=("$@")
+    local dest="$1" keyword="$2" source target
+    shift 2
+    local -a files
+    local -A seen
+    (( $# )) || return 1
+    if [[ -L $dest || ( -e $dest && ! -d $dest ) ]]; then
+        print -u2 -r -- "✘ 无效的字体目录: $dest"
+        return 1
+    fi
+    for source in "$@"; do
+        target="$dest/${source:t}"
+        if [[ -L $source || ! -f $source || -L $target || ( -e $target && ! -f $target ) ||
+              -n ${seen[$target]-} ]]; then
+            print -u2 -r -- "✘ 无效或重复的字体路径: $source -> $target"
+            return 1
+        fi
+        seen[$target]=1
+        files+=("$target")
+    done
 
     print -r -- "==> 安装到 ${dest}"
     _font_run mkdir -p "$dest" || return 1
-    _font_run cp -f "${ttfs[@]}" "$dest"/ || return 1
+    _font_run cp --remove-destination -- "$@" "$dest"/ || return 1
 
     if (( FONT_USE_SUDO || EUID == 0 )); then
-        _font_run chown -R root:root "$dest" || return 1
+        _font_run chown root:root "$dest" "${files[@]}" || return 1
     fi
     _font_run chmod 755 "$dest" || return 1
-
-    # (N) 避免没有 .ttf 或 .otf 时触发 NOMATCH，导致权限未更新。
-    local -a files
-    files=("$dest"/**/*.ttf(N) "$dest"/**/*.otf(N))
-    if (( ${#files} )); then
-        _font_run chmod 644 "${files[@]}" || return 1
-    fi
-    return 0
+    _font_run chmod 644 "${files[@]}" || return 1
+    _font_finalize "$dest" "$keyword" "${files[@]}"
 }
 
 # ---------------------------------------------------------------- FantasqueSansMono (nerd-fonts)
@@ -163,9 +183,7 @@ function install_font_fantasque() {
         fi
         print -r -- "    解出 ${#ttfs} 个文件"
 
-        _font_install_to "$dest" "${ttfs[@]}" || return 1
-        # Nerd Fonts also uses the shortened family name FantasqueSansM.
-        _font_finalize "$dest" "FantasqueSansM"
+        _font_install_to "$dest" "$font" "${ttfs[@]}" || return 1
     } always {
         rm -rf "$work"
     }
@@ -249,8 +267,7 @@ function install_font_juliamono() {
         fi
         print -r -- "    解出 ${#ttfs} 个 TTF"
 
-        _font_install_to "$dest" "${ttfs[@]}" || return 1
-        _font_finalize "$dest" "JuliaMono" || return 1
+        _font_install_to "$dest" "JuliaMono" "${ttfs[@]}" || return 1
 
         print -r -- ""
         print -r -- "==> 关键符号是否由 JuliaMono 提供"

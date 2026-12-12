@@ -1,6 +1,7 @@
 """Run with python3 tests/test_plugin.py; requires Zsh, no Python packages."""
 
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -45,6 +46,20 @@ class PluginTests(unittest.TestCase):
             "/data/", "${TEST_PREFIX}/data/"
         )
 
+    def test_zinit_can_compile_plugin_and_helpers(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "function").mkdir()
+            for source in [PLUGIN, *REPO.glob("function/*.zsh")]:
+                shutil.copyfile(source, root / source.relative_to(REPO))
+            result = subprocess.run(["zsh", "-fc", '''
+                setopt extendedglob warncreateglobal typesetsilent noshortloops rcquotes
+                for file in *.plugin.zsh function/*.zsh; do
+                    zcompile -Uz -- "$file" && zcompile -t "$file.zwc" || exit 1
+                done
+            '''], cwd=root, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_duplicate_path_is_unchanged_and_exported(self):
         output = self.run_zsh('''
             PLUGIN_TEST_ENV=/usr/bin
@@ -81,6 +96,41 @@ class PluginTests(unittest.TestCase):
                 add_to_env_var PLUGIN_TEST_ENV "$1/missing" && exit 1
                 [[ $PLUGIN_TEST_ENV == /usr/bin ]]
             ''', scratch)
+
+    def test_colon_in_directory_cannot_split_path_entries(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            prefix = Path(scratch) / "tool:relative"
+            (prefix / "bin").mkdir(parents=True)
+            self.run_zsh('''
+                original=$PATH
+                add_to_env_var PATH "$1" && exit 1
+                [[ $PATH == "$original" ]] || exit 2
+                add_to_multiple_env_vars "$1" && exit 3
+                [[ $PATH == "$original" ]]
+            ''', prefix)
+
+    def test_partial_prefix_under_errexit(self):
+        for directory in ("bin", "include"):
+            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as scratch:
+                (Path(scratch) / directory).mkdir()
+                self.run_zsh('''
+                    setopt errexit nounset
+                    unset C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+                    original=$PATH
+                    add_to_multiple_env_vars "$1" after
+                    if [[ -d "$1/bin" ]]; then
+                        [[ $PATH == "$original:$1/bin" && -z ${C_INCLUDE_PATH+x} ]]
+                    else
+                        [[ $PATH == "$original" && $C_INCLUDE_PATH == "$1/include" &&
+                           $CPLUS_INCLUDE_PATH == "$1/include" ]]
+                    fi
+                    add_to_multiple_env_vars "$1" invalid && exit 1
+                    exit 0
+                ''', scratch)
+
+    def test_empty_prefix_still_rejects_invalid_position(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            self.run_zsh('! add_to_multiple_env_vars "$1" invalid', scratch)
 
     def test_root_discovery_needs_no_external_commands(self):
         with tempfile.TemporaryDirectory(prefix="zinit root ") as scratch:
@@ -177,16 +227,21 @@ class PluginTests(unittest.TestCase):
     def test_wsl_preserves_display_and_fills_missing_defaults(self):
         section = self.startup_sections(only="# Support wsl2 gui applications\n")
         remote = "192.0.2.1 1234 192.0.2.2 22"
-        for ssh, display, expected in (
-            (remote, "localhost:11.0", "localhost:11.0"),
-            ("", ":1", ":1"),
-            (remote, "", "localhost:10.0"),
-            ("", "", ":0"),
+        section = section.replace("/proc/version", "$3/version")
+        for kernel, ssh, display, expected in (
+            ("WSL2", remote, "localhost:11.0", "localhost:11.0"),
+            ("WSL2", "", ":1", ":1"),
+            ("WSL2", remote, "", "localhost:10.0"),
+            ("WSL2", "", "", ":0"),
+            ("Linux", "", "", ""),
+            (None, "", "", ""),
         ):
-            with self.subTest(ssh=ssh, display=display):
+            with self.subTest(kernel=kernel, ssh=ssh, display=display), tempfile.TemporaryDirectory() as tmp:
+                if kernel:
+                    (Path(tmp) / "version").write_text(f"Linux version 6.1-{kernel} build\n")
                 result = self.run_zsh(
-                    'grep() { return 0; }\nSSH_CONNECTION="$1" DISPLAY="$2"\n'
-                    + section + '\nprint -r -- "$DISPLAY"', ssh, display,
+                    'grep() { exit 99; }\nSSH_CONNECTION="$1" DISPLAY="$2"\n'
+                    + section + '\nprint -r -- "$DISPLAY"', ssh, display, tmp,
                 )
                 self.assertEqual(result, expected)
 

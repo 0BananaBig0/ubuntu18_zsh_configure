@@ -47,6 +47,62 @@ class UpdateCodexSkillsTests(unittest.TestCase):
     def update(self, message="", **env):
         return self.invoke("update_codex_skills", message, **env)
 
+    def assert_upload_refused(self, reason):
+        (self.skills / "untracked").touch()
+
+        def snapshot():
+            return (self.git(self.skills, "rev-parse", "HEAD"),
+                    self.git(self.skills, "ls-files", "-s", "-z"),
+                    (self.skills / "same").read_bytes(),
+                    self.git(self.origin, "rev-parse", "main"))
+
+        before = snapshot()
+        result = self.update("retry")
+        self.assertEqual(snapshot(), before)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(reason, result.stderr)
+
+    def test_upload_preserves_conflicted_stash_pop(self):
+        self.assertEqual(self.update().returncode, 0)
+        same = self.skills / "same"
+        same.write_text("stashed\n")
+        self.git(self.skills, "stash")
+        same.write_text("committed\n")
+        self.git(self.skills, "commit", "-qam", "change same")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git(self.skills, "stash", "pop")
+        self.assertTrue(self.git(self.skills, "ls-files", "-u"))
+        self.assert_upload_refused("unmerged")
+
+    def test_upload_preserves_pending_merge(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "switch", "-qc", "topic")
+        (self.skills / "same").write_text("merging\n")
+        self.git(self.skills, "commit", "-qam", "topic")
+        self.git(self.skills, "switch", "-q", "main")
+        self.git(self.skills, "merge", "--no-ff", "--no-commit", "topic")
+        self.assert_upload_refused("merge")
+
+    def test_upload_preserves_interrupted_rebase(self):
+        self.assertEqual(self.update().returncode, 0)
+        (self.skills / "same").write_text("local\n")
+        (self.source / "same").write_text("upstream\n")
+        self.git(self.source, "commit", "-qam", "upstream change")
+        self.git(self.source, "push", "-q", str(self.origin), "main")
+        self.assertNotEqual(self.update("first attempt").returncode, 0)
+        self.assertTrue(self.git(self.skills, "ls-files", "-u"))
+        self.assert_upload_refused("rebase")
+
+    def test_upload_preserves_detached_head(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "switch", "-q", "--detach")
+        self.assert_upload_refused("detached")
+
+    def test_upload_preserves_bisect_on_attached_branch(self):
+        self.assertEqual(self.update().returncode, 0)
+        self.git(self.skills, "bisect", "start", "--no-checkout")
+        self.assert_upload_refused("bisect")
+
     def test_retry_publishes_existing_commit_without_creating_another(self):
         self.assertEqual(self.update().returncode, 0)
         self.git(self.skills, "remote", "set-url", "--push", "origin", str(self.root / "offline"))
@@ -195,6 +251,24 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertTrue((self.skills / "a-missing").is_file())
         self.assertLess(len(calls.read_text().splitlines()) if calls.exists() else 0, 10)
+
+    def test_bootstrap_compares_symlinks_without_readlink(self):
+        self.skills.mkdir(parents=True)
+        pointer = self.skills / "pointer"
+        pointer.symlink_to("same\n")
+        wrapper = self.root / "readlink"
+        wrapper.write_text('#!/bin/sh\ntouch "$TRACE"\nexit 1\n')
+        wrapper.chmod(0o755)
+        trace = self.root / "calls"
+        env = dict(PATH=str(self.root) + os.pathsep + self.env["PATH"], TRACE=str(trace))
+        result = self.update(**env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pointer", result.stderr)
+        self.assertFalse((self.skills / ".git").exists())
+        pointer.unlink()
+        pointer.symlink_to("same")
+        self.assertEqual(self.update(**env).returncode, 0)
+        self.assertFalse(trace.exists())
 
     def test_bootstrap_reports_conflicts_before_installing_anything(self):
         self.skills.mkdir(parents=True)

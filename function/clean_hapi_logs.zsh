@@ -24,7 +24,7 @@ function _hapi_enter_log_directory() {
     fi
 }
 
-function clean_hapi_logs() (
+clean_hapi_logs() (
     emulate -L zsh
     local REPLY
     _hapi_enter_log_directory || return 1
