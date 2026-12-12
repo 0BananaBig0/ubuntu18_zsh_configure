@@ -202,52 +202,59 @@ function configure() {
 
 
 
+function _konsole_qt_version() {
+    local version="${1:-}" executable
+    if [[ -z $version ]] && executable=$(builtin whence -p konsole); then
+        version=$(ldd "$executable" 2>/dev/null | grep -oE 'libQt[56]Core\.so' | head -1) || :
+    fi
+    version="${version#libQt}"
+    REPLY="${version%Core.so}"
+}
+
 function backup_terminal_config() {
-    local base_dir="${1:-${HOME}/configuration_file}"
-    local qt_version="${2:-$(ldd "$(command -v konsole)" 2>/dev/null | grep -oE 'libQt[56]Core\.so' | head -1)}"
-    qt_version="${qt_version#libQt}"; qt_version="${qt_version%Core.so}"
-    local backup_dir="${base_dir}/terminal_backup_Qt_${qt_version}"
+    local base_dir="${1:-${HOME}/configuration_file}" REPLY
+    _konsole_qt_version "${2:-}"
+    local backup_dir="${base_dir}/terminal_backup_Qt_${REPLY}"
 
     [[ ! -d "${base_dir}" ]] && { echo "ERROR：${base_dir} does not exist" >&2; return 1 }
-    mkdir -p "${backup_dir}" || return 1
+    _ensure_config_dir "${backup_dir}" || return 1
 
     [[ -f "${HOME}/.config/terminator/config" ]] && {
-        mkdir -p "${backup_dir}/terminator" || return 1
+        _ensure_config_dir "${backup_dir}/terminator" || return 1
         cp -af "${HOME}/.config/terminator/config" "${backup_dir}/terminator/" || return 1
     }
 
     [[ -f "${HOME}/.config/konsolerc" ]] && {
-        mkdir -p "${backup_dir}/konsole" || return 1
+        _ensure_config_dir "${backup_dir}/konsole" || return 1
         cp -af "${HOME}/.config/konsolerc" "${backup_dir}/konsole/" || return 1
     }
 
     [[ -d "${HOME}/.local/share/konsole" ]] && {
-        mkdir -p "${backup_dir}/konsole/share-konsole" || return 1
+        _ensure_config_dir "${backup_dir}/konsole/share-konsole" || return 1
         cp -af "${HOME}/.local/share/konsole/." "${backup_dir}/konsole/share-konsole/" || return 1
     }
     return 0
 }
 
 function restore_terminal_config() {
-    local base_dir="${1:-${HOME}/configuration_file}"
-    local qt_version="${2:-$(ldd "$(command -v konsole)" 2>/dev/null | grep -oE 'libQt[56]Core\.so' | head -1)}"
-    qt_version="${qt_version#libQt}"; qt_version="${qt_version%Core.so}"
-    local backup_dir="${base_dir}/terminal_backup_Qt_${qt_version}"
+    local base_dir="${1:-${HOME}/configuration_file}" REPLY
+    _konsole_qt_version "${2:-}"
+    local backup_dir="${base_dir}/terminal_backup_Qt_${REPLY}"
 
     [[ ! -d "${backup_dir}" ]] && { echo "ERROR：${backup_dir} does not exist" >&2; return 1 }
 
     [[ -f "${backup_dir}/terminator/config" ]] && {
-        mkdir -p "${HOME}/.config/terminator" || return 1
+        _ensure_config_dir "${HOME}/.config/terminator" || return 1
         cp -af "${backup_dir}/terminator/config" "${HOME}/.config/terminator/" || return 1
     }
 
     [[ -f "${backup_dir}/konsole/konsolerc" ]] && {
-        mkdir -p "${HOME}/.config" || return 1
+        _ensure_config_dir "${HOME}/.config" || return 1
         cp -af "${backup_dir}/konsole/konsolerc" "${HOME}/.config/" || return 1
     }
 
     [[ -d "${backup_dir}/konsole/share-konsole" ]] && {
-        mkdir -p "${HOME}/.local/share/konsole" || return 1
+        _ensure_config_dir "${HOME}/.local/share/konsole" || return 1
         cp -af "${backup_dir}/konsole/share-konsole/." "${HOME}/.local/share/konsole/" || return 1
     }
     return 0
@@ -643,7 +650,7 @@ _codex_skills_bootstrap() (
     trap 'rm -rf -- "$tmpdir"' EXIT
     git clone --no-checkout -- "$repo_url" "$tmpdir" || return 1
     tracked=$(
-        cd -- "$tmpdir" || exit 1
+        builtin cd -q -- "$tmpdir" || exit 1
         git read-tree HEAD && git checkout-index --all && git ls-files -z
     ) || return 1
     filemode=$(git -C "$tmpdir" config --bool --get core.filemode) || return 1
@@ -696,7 +703,7 @@ _codex_skills_bootstrap() (
 
     # Git refuses to overwrite a path created after preflight without --force.
     if (( ${#missing} )); then
-        (cd -- "$tmpdir" && printf '%s\0' "${missing[@]}" |
+        (builtin cd -q -- "$tmpdir" && printf '%s\0' "${missing[@]}" |
             git checkout-index -z --stdin --prefix="$destination/") || return 1
     fi
     mv -Tn -- "$tmpdir/.git" .git && [[ ! -e "$tmpdir/.git" ]] || return 1
@@ -714,7 +721,7 @@ function update_codex_skills() {
             git clone -- "$repo_url" "$CODEX_HOME/skills" || exit 1
             cloned=1
         fi
-        cd -P -- "$CODEX_HOME/skills" || exit 1
+        builtin cd -q -P -- "$CODEX_HOME/skills" || exit 1
         result=0
         _codex_skills_checkout_status || result=$?
         if (( result == 2 )); then
@@ -787,7 +794,7 @@ function update_codex_skills() {
 status_codex_skills() (
     emulate -L zsh
     _codex_skills_git_context || return 1
-    cd -P -- "$CODEX_HOME/skills" || return 1
+    builtin cd -q -P -- "$CODEX_HOME/skills" || return 1
     _codex_skills_checkout_status || return 1
     git status --untracked-files=normal
 )

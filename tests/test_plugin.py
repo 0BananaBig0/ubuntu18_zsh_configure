@@ -293,6 +293,48 @@ class PluginTests(ZshTestCase):
                     output = self.run_zsh('TEST_PREFIX="$1"; setopt extended_glob\n' + self.startup_sections(only=heading) + '\nprint -r -- loaded', root)
                     self.assertEqual(output, "loaded")
 
+    def test_go_bins_follow_gopath_order_after_reloading(self):
+        section = PLUGIN.read_text().split("# Set Go language\n", 1)[1].split("# Set Cargo\n", 1)[0]
+        with tempfile.TemporaryDirectory(prefix="go paths ") as scratch:
+            root = Path(scratch)
+            for name in (".local/.go", "second", "third"):
+                (root / name / "bin").mkdir(parents=True)
+            output = self.run_zsh('''
+                HOME="$1"
+                GOPATH="$HOME/second:$HOME/third:$HOME/second"
+                PATH=/usr/bin
+                go() { :; }
+            ''' + section + section + '\nprint -rl -- "$GOPATH" "$PATH"', root)
+            self.assertEqual(output.splitlines(), [
+                f"{root}/.local/.go:{root}/second:{root}/third:{root}/second",
+                f"{root}/.local/.go/bin:{root}/second/bin:{root}/third/bin:/usr/bin",
+            ])
+
+    def test_mentor_homes_are_single_exported_directories(self):
+        section = self.startup_sections(only="# Mentor  settings\n")
+        with tempfile.TemporaryDirectory(prefix="mentor homes ") as scratch:
+            root = Path(scratch)
+            tools = ("calibre", "questasim", "tessent", "oasys")
+            for base in ("custom", "EDA/Mentor"):
+                for tool in tools:
+                    (root / base / tool).mkdir(parents=True)
+            for preset, expected in (("custom", "custom"), ("missing", "EDA/Mentor"), ("", "EDA/Mentor")):
+                with self.subTest(preset=preset):
+                    output = self.run_zsh('''
+                        TEST_PREFIX="$1"
+                        setopt extended_glob
+                        unset CALIBRE_HOME QUESTA_HOME TESSENT_HOME OASYS_HOME
+                        if [[ -n "$2" ]]; then
+                            CALIBRE_HOME="$1/$2/calibre"
+                            QUESTA_HOME="$1/$2/questasim"
+                            TESSENT_HOME="$1/$2/tessent"
+                            OASYS_HOME="$1/$2/oasys"
+                        fi
+                    ''' + section + """
+                        command zsh -fc 'print -rl -- "$CALIBRE_HOME" "$QUESTA_HOME" "$TESSENT_HOME" "$OASYS_HOME"'
+                    """, root, preset)
+                    self.assertEqual(output.splitlines(), [str(root / expected / tool) for tool in tools])
+
     def test_vendor_licenses_use_separate_settings(self):
         with tempfile.TemporaryDirectory(prefix="zinit license ") as scratch:
             root = Path(scratch)

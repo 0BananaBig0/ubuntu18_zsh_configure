@@ -151,7 +151,8 @@ if command -v go > /dev/null 2>&1; then
         mkdir -p -- "${HOME}/.local/.go"
     fi
     add_to_env_var "GOPATH" "${HOME}/.local/.go"
-    for p in ${(s.:.)GOPATH}; do
+    # Prepend unique roots in reverse so the first occurrence wins.
+    for p in ${(Oaus.:.)GOPATH}; do
         add_to_env_var "PATH" "$p/bin" "before"
     done
     export GO111MODULE=on
@@ -234,10 +235,15 @@ if [[ -d /EDA/Mentor ]]; then
     export MGLS_LICENSE_FILE="$Mentor_Dir/license/license.dat"
     export MGC_LICENSE_FILE="$MGLS_LICENSE_FILE"
     export SALT_LICENSE_SERVER="${SALT_LICENSE_SERVER:-$MGLS_LICENSE_FILE}"
-    add_to_env_var "CALIBRE_HOME" "${Mentor_Dir}/calibre"
-    add_to_env_var "QUESTA_HOME" "${Mentor_Dir}/questasim"
-    add_to_env_var "TESSENT_HOME" "${Mentor_Dir}/tessent"
-    add_to_env_var "OASYS_HOME" "${Mentor_Dir}/oasys"
+    local mentor_home="" mentor_tool=""
+    for mentor_home mentor_tool in CALIBRE_HOME calibre QUESTA_HOME questasim \
+                                   TESSENT_HOME tessent OASYS_HOME oasys; do
+        if [[ -d ${(P)mentor_home} ]]; then
+            export "$mentor_home"
+        elif [[ -d "$Mentor_Dir/$mentor_tool" ]]; then
+            export "$mentor_home=$Mentor_Dir/$mentor_tool"
+        fi
+    done
     for dir in "$Mentor_Dir"/^(*[0-9]*)/bin(-/N); do
         add_to_env_var "PATH" "${dir}"
     done

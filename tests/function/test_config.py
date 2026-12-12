@@ -321,6 +321,37 @@ class ConfigTests(unittest.TestCase):
                     if case.startswith("source-"):
                         self.assertFalse(target.exists() or target.is_symlink())
 
+    def test_terminal_qt_detection_uses_executable_despite_alias(self):
+        self.write(self.home / "bin/konsole", "#!/bin/sh\n").chmod(0o755)
+        config = self.write(self.home / ".config/konsolerc", "[General]\n")
+        self.run_zsh('''
+            PATH="$HOME/bin:$PATH"
+            alias konsole='konsole --new-tab'
+            ldd() { [[ "$1" == "$HOME/bin/konsole" ]] && print 'libQt6Core.so.6 => /lib/libQt6Core.so.6'; }
+            backup_terminal_config "$1" || exit 1
+            print changed > "$HOME/.config/konsolerc"
+            restore_terminal_config "$1"
+        ''', self.backup)
+        self.assertTrue((self.backup / "terminal_backup_Qt_6/konsole/konsolerc").is_file())
+        self.assertEqual(config.read_text(), "[General]\n")
+
+    def test_terminal_warm_copies_skip_mkdir_and_explicit_version_skips_probe(self):
+        self.write(self.home / "bin/konsole", "#!/bin/sh\n").chmod(0o755)
+        self.write(self.root / "bin/mkdir", "#!/bin/sh\necho unexpected mkdir >&2\nexit 1\n").chmod(0o755)
+        for name in (".config/terminator/config", ".config/konsolerc", ".local/share/konsole/theme"):
+            self.write(self.home / name, "original\n")
+        self.run_zsh('''
+            PATH="$HOME/bin:$PATH"
+            ldd() { touch "$HOME/probed"; }
+            backup_terminal_config "$1" 5 || exit 1
+            PATH="$2:$PATH"
+            backup_terminal_config "$1" 5 || exit 2
+            print changed > "$HOME/.config/konsolerc"
+            restore_terminal_config "$1" 5
+        ''', self.backup, self.root / "bin")
+        self.assertFalse((self.home / "probed").exists())
+        self.assertEqual((self.home / ".config/konsolerc").read_text(), "original\n")
+
     def test_terminal_backup_and_restore_handle_empty_directories(self):
         (self.home / ".local/share/konsole").mkdir(parents=True)
         self.run_zsh('backup_terminal_config "$1" 5', self.backup)

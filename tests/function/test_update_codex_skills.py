@@ -213,6 +213,20 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         self.assertEqual(self.git(self.skills, "rev-parse", "HEAD"), before)
         self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
 
+    def test_bootstrap_and_status_skip_directory_hooks(self):
+        self.skills.mkdir(parents=True)
+        (self.skills / "local").write_text("keep\n")
+        result = subprocess.run(["zsh", "-fc", '''
+            source "$1"
+            chpwd() { print -r -- "directory hook ran"; }
+            update_codex_skills && status_codex_skills
+        ''', "test", str(FUNCTIONS)], cwd=self.root, capture_output=True, text=True,
+            env={**self.env, "CODEX_HOME": str(self.home)}, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("directory hook ran", result.stdout)
+        self.assertEqual((self.skills / "a-missing").read_text(), "from upstream\n")
+        self.assertEqual((self.skills / "local").read_text(), "keep\n")
+
     def test_bootstrap_is_independent_of_caller_array_indexing(self):
         self.skills.mkdir(parents=True)
         (self.skills / "same").write_text("shared\n")
