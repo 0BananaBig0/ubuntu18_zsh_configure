@@ -12,6 +12,14 @@ local script dir p OS_PATH
 for script in "${PLUGIN_DIR}"/function/*.zsh(-.N); do
     source "${script}" || return 1
 done
+local helper
+for helper in add_to_env_var add_to_multiple_env_vars _prepend_package_paths \
+              is_remote_ssh _clean_vim_undo_weekly _clean_hapi_logs_weekly; do
+    if (( ! ${+functions[$helper]} )); then
+        print -u2 -r -- "Missing startup function: $helper"
+        return 1
+    fi
+done
 
 # Initialize some envs
 export LIBRARY_PATH=$LIBRARY_PATH # for compile-time linking, including static libraries and dynamic libraries
@@ -147,8 +155,8 @@ alias clangs='clang -S -fverbose-asm'
 
 # Set Go language
 if command -v go > /dev/null 2>&1; then
-    if [[ ! -d "${HOME}/.local/.go" ]]; then
-        mkdir -p -- "${HOME}/.local/.go"
+    if [[ ! -d "${HOME}/.local/.go/bin" ]]; then
+        mkdir -p -- "${HOME}/.local/.go/bin"
     fi
     add_to_env_var "GOPATH" "${HOME}/.local/.go"
     # Prepend unique roots in reverse so the first occurrence wins.
@@ -221,7 +229,7 @@ if [[ -d "${HOME}/.Qt6" ]]; then
         add_to_env_var "CMAKE_PREFIX_PATH" "${dir}/lib/cmake"
     done
     export QT_QPA_PLATFORM=xcb # Not use wayland
-    if [[ -f /etc/os-release ]] && grep -q "openSUSE" /etc/os-release; then
+    if [[ -f /etc/os-release && -r /etc/os-release && "$(< /etc/os-release)" == *openSUSE* ]]; then
         export QT_XCB_GL_INTEGRATION=none
     fi
 fi

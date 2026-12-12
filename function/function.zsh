@@ -203,9 +203,18 @@ function configure() {
 
 
 function _konsole_qt_version() {
-    local version="${1:-}" executable
+    local version="${1:-}" executable dynamic
     if [[ -z $version ]] && executable=$(builtin whence -p konsole); then
-        version=$(ldd "$executable" 2>/dev/null | grep -oE 'libQt[56]Core\.so' | head -1) || :
+        # Read direct dependencies first. Qt may also be linked through another library.
+        if command -v readelf >/dev/null && dynamic=$(LC_ALL=C readelf -d -- "$executable" 2>/dev/null); then
+            case $dynamic in
+                *'Shared library: [libQt5Core.so'(.|']')*) version=5 ;;
+                *'Shared library: [libQt6Core.so'(.|']')*) version=6 ;;
+            esac
+        fi
+        if [[ -z $version ]]; then
+            version=$(ldd "$executable" 2>/dev/null | grep -oE 'libQt[56]Core\.so' | head -1) || :
+        fi
     fi
     version="${version#libQt}"
     REPLY="${version%Core.so}"

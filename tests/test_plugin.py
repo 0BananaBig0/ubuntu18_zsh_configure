@@ -80,6 +80,24 @@ class PluginTests(ZshTestCase):
                     if not failure:
                         self.assertIn("configure: function", result.stdout)
 
+    def test_startup_rejects_missing_helper_before_environment_setup(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "function").mkdir()
+            for script in FUNCTIONS.parent.glob("*.zsh"):
+                if script.name != "clean_vim_undo.zsh":
+                    (root / "function" / script.name).symlink_to(script)
+            shutil.copyfile(PLUGIN, root / PLUGIN.name)
+            result = subprocess.run(["zsh", "-fc", '''
+                source "$1"
+                print -r -- "$?" "$EDITOR"
+            ''', "plugin-test", str(root / PLUGIN.name)], cwd=root, capture_output=True,
+                env={"HOME": scratch, "PATH": "/usr/bin:/bin", "EDITOR": "original"},
+                text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "1 original")
+            self.assertIn("_clean_vim_undo_weekly", result.stderr)
+
     def test_startup_keeps_spaced_home_with_word_splitting(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
@@ -240,6 +258,21 @@ class PluginTests(ZshTestCase):
                     self.assertEqual(output, expected)
                     self.assertEqual(marker.exists(), scan)
 
+    def test_qt_detects_opensuse_without_grep(self):
+        section = self.startup_sections(only="# Qt6 settings\n").replace("/etc/os-release", "$TEST_PREFIX/os-release")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "home/.Qt6").mkdir(parents=True)
+            for distro, expected in (("openSUSE Tumbleweed", "none"), ("Fedora", "original")):
+                with self.subTest(distro=distro):
+                    (root / "os-release").write_text(f'NAME="{distro}"\n')
+                    output = self.run_zsh('''
+                        TEST_PREFIX="$1"
+                        QT_XCB_GL_INTEGRATION=original
+                        grep() { print -u2 "unexpected grep"; return 1; }
+                    ''' + section + '\nprint -r -- "$QT_XCB_GL_INTEGRATION"', root)
+                    self.assertEqual(output, expected)
+
     def test_qt_uses_numeric_version_order_independent_of_shell_options(self):
         with tempfile.TemporaryDirectory() as scratch:
             qt = Path(scratch) / "home/.Qt6"
@@ -292,6 +325,19 @@ class PluginTests(ZshTestCase):
                 with self.subTest(section=heading.strip()):
                     output = self.run_zsh('TEST_PREFIX="$1"; setopt extended_glob\n' + self.startup_sections(only=heading) + '\nprint -r -- loaded', root)
                     self.assertEqual(output, "loaded")
+
+    def test_go_tool_installed_after_first_startup_is_on_path(self):
+        with tempfile.TemporaryDirectory(prefix="go home ") as scratch:
+            output = self.run_zsh('''
+                HOME="$1"
+                unset GOPATH
+                go() { :; }
+                source "$2" || exit 1
+                tool="$HOME/.local/.go/bin/new-go-tool"
+                touch "$tool" && chmod +x "$tool" || exit 2
+                whence -p new-go-tool
+            ''', scratch, PLUGIN)
+            self.assertEqual(output, str(Path(scratch) / ".local/.go/bin/new-go-tool"))
 
     def test_go_bins_follow_gopath_order_after_reloading(self):
         section = PLUGIN.read_text().split("# Set Go language\n", 1)[1].split("# Set Cargo\n", 1)[0]

@@ -321,15 +321,48 @@ class ConfigTests(unittest.TestCase):
                     if case.startswith("source-"):
                         self.assertFalse(target.exists() or target.is_symlink())
 
+    def test_terminal_direct_qt_dependency_skips_ldd(self):
+        self.write(self.home / "bin/konsole", "#!/bin/sh\n").chmod(0o755)
+        for version in ("5", "6"):
+            with self.subTest(version=version):
+                self.run_zsh('''
+                    PATH="$HOME/bin:$PATH"
+                    qt="$2"
+                    readelf() {
+                        [[ "$1" == -d && "$argv[-1]" == "$HOME/bin/konsole" ]] || return 1
+                        print -r -- "  0x0001 (NEEDED)  Shared library: [libQt${qt}Core.so.$qt]"
+                    }
+                    ldd() { touch "$HOME/ldd-called-$qt"; return 1; }
+                    backup_terminal_config "$1"
+                ''', self.backup, version)
+                self.assertFalse((self.home / f"ldd-called-{version}").exists())
+                self.assertTrue((self.backup / f"terminal_backup_Qt_{version}").is_dir())
+
+    def test_terminal_missing_readelf_skips_command_not_found_handler(self):
+        self.write(self.home / "bin/konsole", "#!/bin/sh\n").chmod(0o755)
+        self.run_zsh('''
+            for tool in mkdir grep head; do
+                ln -s "$(whence -p "$tool")" "$HOME/bin/$tool" || exit 1
+            done
+            PATH="$HOME/bin"
+            command_not_found_handler() { print -r -- "$1" > "$HOME/missing"; return 127; }
+            ldd() { print 'libQt5Core.so.5'; }
+            backup_terminal_config "$1"
+        ''', self.backup)
+        self.assertTrue((self.backup / "terminal_backup_Qt_5").is_dir())
+        self.assertFalse((self.home / "missing").exists())
+
     def test_terminal_qt_detection_uses_executable_despite_alias(self):
         self.write(self.home / "bin/konsole", "#!/bin/sh\n").chmod(0o755)
         config = self.write(self.home / ".config/konsolerc", "[General]\n")
         self.run_zsh('''
             PATH="$HOME/bin:$PATH"
             alias konsole='konsole --new-tab'
+            readelf() { print '  0x0001 (NEEDED)  Shared library: [libkonsoleapp.so]'; }
             ldd() { [[ "$1" == "$HOME/bin/konsole" ]] && print 'libQt6Core.so.6 => /lib/libQt6Core.so.6'; }
             backup_terminal_config "$1" || exit 1
             print changed > "$HOME/.config/konsolerc"
+            readelf() { print '  0x0001 (NEEDED)  Shared library: [libQt5Core.so.5]'; return 1; }
             restore_terminal_config "$1"
         ''', self.backup)
         self.assertTrue((self.backup / "terminal_backup_Qt_6/konsole/konsolerc").is_file())
@@ -342,6 +375,7 @@ class ConfigTests(unittest.TestCase):
             self.write(self.home / name, "original\n")
         self.run_zsh('''
             PATH="$HOME/bin:$PATH"
+            readelf() { touch "$HOME/probed"; }
             ldd() { touch "$HOME/probed"; }
             backup_terminal_config "$1" 5 || exit 1
             PATH="$2:$PATH"
