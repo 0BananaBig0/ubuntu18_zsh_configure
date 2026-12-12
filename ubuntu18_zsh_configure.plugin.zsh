@@ -62,6 +62,12 @@ add_to_multiple_env_vars "/usr/local"
 add_to_multiple_env_vars "${HOME}/.local"
 # Prefer the session's setting. Linux may truncate process names to 15 characters.
 if [[ -z "$XDG_CURRENT_DESKTOP" ]]; then
+    case ${XDG_SESSION_DESKTOP:l} in
+        gnome) XDG_CURRENT_DESKTOP=GNOME ;;
+        xfce) XDG_CURRENT_DESKTOP=XFCE ;;
+    esac
+fi
+if [[ -z "$XDG_CURRENT_DESKTOP" ]]; then
     local process
     for process in "${(@f)$(ps -u "$EUID" -o comm= 2>/dev/null)}"; do
         case "$process" in
@@ -196,7 +202,7 @@ if command -v perl > /dev/null 2>&1; then
     add_to_env_var "PERL5LIB" "${HOME}/.local/perl5/lib"
     add_to_env_var "PERL5LIB" "${HOME}/.local/perl5/lib/perl5"
     add_to_env_var "PERL_LOCAL_LIB_ROOT" "${HOME}/.local/perl5"
-    PERL_MB_OPT="--install_base \"${HOME}/.local/perl5\""; export PERL_MB_OPT;
+    export PERL_MB_OPT="--install_base ${(qqq)HOME}/.local/perl5"
     export PERL_MM_OPT="INSTALL_BASE=${(qqq)HOME}/.local/perl5"
     alias cpanm='cpanm --local-lib="$HOME/.local/perl5"'
     alias pldb="perl -Mdiagnostics"
@@ -208,7 +214,7 @@ fi
 if [[ -d "${HOME}/.Qt6" ]]; then
     export Qt6_DIR=${HOME}/.Qt6   # Replace with your Qt install path
     add_to_env_var "PATH" "${Qt6_DIR}/Tools/QtCreator/bin"
-    for dir in "$Qt6_DIR"/*/gcc_64(-/N); do
+    for dir in "$Qt6_DIR"/*/gcc_64(-/Nn); do
         # Affect not only gcc default options but also g++ default options; Always -I all path listed in C_INCLUDE_PATH
         add_to_multiple_env_vars "${dir}"
         add_to_env_var "CMAKE_PREFIX_PATH" "${dir}/lib/cmake"

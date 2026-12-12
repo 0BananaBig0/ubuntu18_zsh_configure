@@ -156,6 +156,9 @@ _font_install_to() (
         fi
         _font_run chmod 644 "${files[@]}" || return 1
         _font_finalize "$dest" "$keyword" "${files[@]}" || return 1
+        if [[ $keyword == JuliaMono ]]; then
+            _font_check_juliamono_glyphs || return 1
+        fi
         complete=1
     } always {
         if (( ! complete )); then
@@ -251,6 +254,23 @@ function install_font_fantasque() {
 
 # ---------------------------------------------------------------- JuliaMono
 
+function _font_check_juliamono_glyphs() {
+    print -r -- ""
+    print -r -- "==> 关键符号是否由 JuliaMono 提供"
+    local cp fams
+    for cp in 23fa 23bf 23f1 280b 2733 26cf; do
+        if ! fams=$(fc-list ":charset=${cp}" -f '%{family[0]}\n'); then
+            print -u2 -r -- "fc-list failed for U+$cp"
+            return 1
+        fi
+        if [[ $'\n'${(L)fams}$'\n' == *$'\njuliamono\n'* ]]; then
+            printf '    U+%s  ✔ JuliaMono\n' "$cp"
+        else
+            printf '    U+%s  ✘ 未提供 (候选: %s)\n' "$cp" "${fams%%$'\n'*}"
+        fi
+    done
+}
+
 function install_font_juliamono() {
     emulate -L zsh
     setopt pipefail
@@ -328,21 +348,6 @@ function install_font_juliamono() {
         print -r -- "    解出 ${#ttfs} 个 TTF"
 
         _font_install_to "$dest" "JuliaMono" "${ttfs[@]}" || return 1
-
-        print -r -- ""
-        print -r -- "==> 关键符号是否由 JuliaMono 提供"
-        local cp fams
-        for cp in 23fa 23bf 23f1 280b 2733 26cf; do
-            if ! fams=$(fc-list ":charset=${cp}" -f '%{family[0]}\n'); then
-                print -u2 -r -- "fc-list failed for U+$cp"
-                return 1
-            fi
-            if [[ $'\n'${(L)fams}$'\n' == *$'\njuliamono\n'* ]]; then
-                printf '    U+%s  ✔ JuliaMono\n' "$cp"
-            else
-                printf '    U+%s  ✘ 未提供 (候选: %s)\n' "$cp" "${fams%%$'\n'*}"
-            fi
-        done
     } always {
         rm -rf "$work"
     }

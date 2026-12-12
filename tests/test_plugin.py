@@ -83,7 +83,7 @@ class PluginTests(ZshTestCase):
     def test_startup_keeps_spaced_home_with_word_splitting(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            home = root / "用户's home"
+            home = root / r'''用户's "home"\tools'''
             (home / ".Qt6").mkdir(parents=True)
             result = subprocess.run(["zsh", "-fc", '''
                 go() { :; }
@@ -93,11 +93,14 @@ class PluginTests(ZshTestCase):
                 source "$1" || exit 1
                 [[ -o shwordsplit && $Qt6_DIR == "$HOME/.Qt6" ]] || exit 2
                 print -r -- "$PERL_MM_OPT"
+                print -r -- "$PERL_MB_OPT"
             ''', "plugin-test", str(PLUGIN)], cwd=root, capture_output=True, text=True, timeout=5,
                 env={"HOME": str(home), "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE", "LC_ALL": "C"})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, "")
-            self.assertEqual(shlex.split(result.stdout), [f"INSTALL_BASE={home}/.local/perl5"])
+            mm, mb = result.stdout.splitlines()
+            self.assertEqual(shlex.split(mm), [f"INSTALL_BASE={home}/.local/perl5"])
+            self.assertEqual(shlex.split(mb), ["--install_base", f"{home}/.local/perl5"])
             for name in (".local/.go", ".local/perl5", ".rbenv/bin"):
                 self.assertTrue((home / name).is_dir())
             self.assertEqual(list(root.iterdir()), [home])
@@ -212,25 +215,52 @@ class PluginTests(ZshTestCase):
 
     def test_desktop_selection_preserves_preset_and_recognizes_sessions(self):
         with tempfile.TemporaryDirectory() as scratch:
-            for preset, process, expected in (
-                ("KDE", "gnome-shell", "KDE"),
-                ("", "gnome-shell", "GNOME"),
-                ("", "gnome-session-b", "GNOME"),
-                ("", "xfce4-session", "XFCE"),
+            for preset, hint, process, expected, scan in (
+                ("KDE", "gnome", "gnome-shell", "KDE", False),
+                ("", "gnome", "xfce4-session", "GNOME", False),
+                ("", "XFCE", "gnome-shell", "XFCE", False),
+                ("", "unknown", "gnome-shell", "GNOME", True),
+                ("", "", "gnome-session-b", "GNOME", True),
+                ("", "", "xfce4-session", "XFCE", True),
             ):
-                with self.subTest(preset=preset, process=process):
+                with self.subTest(preset=preset, hint=hint, process=process):
+                    marker = Path(scratch) / "scanned"
+                    if marker.exists():
+                        marker.unlink()
                     output = self.run_zsh('''
                         HOME="$1" XDG_CURRENT_DESKTOP="$2" session="$3"
+                        XDG_SESSION_DESKTOP="$5"
                         ps() {
                             print -r -- scanned > "$HOME/scanned"
                             print -r -- "$session"
                         }
                         source "$4"
                         print -r -- "$XDG_CURRENT_DESKTOP"
-                    ''', scratch, preset, process, PLUGIN)
+                    ''', scratch, preset, process, PLUGIN, hint)
                     self.assertEqual(output, expected)
-                    if preset:
-                        self.assertFalse((Path(scratch) / "scanned").exists())
+                    self.assertEqual(marker.exists(), scan)
+
+    def test_qt_uses_numeric_version_order_independent_of_shell_options(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            qt = Path(scratch) / "home/.Qt6"
+            for version in ("6.9.3", "6.10.1"):
+                prefix = qt / version / "gcc_64"
+                (prefix / "bin").mkdir(parents=True)
+                (prefix / "bin/qmake").touch(mode=0o755)
+                (prefix / "lib/cmake").mkdir(parents=True)
+            for option in ("numericglobsort", "nonumericglobsort"):
+                with self.subTest(option=option):
+                    result = self.run_zsh('''
+                        TEST_PREFIX="$1"
+                        unset CMAKE_PREFIX_PATH
+                        setopt "$2"
+                    ''' + self.startup_sections(only="# Qt6 settings\n") + '''
+                        whence -p qmake
+                        print -r -- "$CMAKE_PREFIX_PATH"
+                    ''', scratch, option)
+                    executable, cmake = result.splitlines()
+                    self.assertEqual(executable, str(qt / "6.10.1/gcc_64/bin/qmake"))
+                    self.assertEqual(cmake.split(":")[0], str(qt / "6.10.1/gcc_64/lib/cmake"))
 
     def test_wsl_preserves_display_and_fills_missing_defaults(self):
         section = self.startup_sections(only="# Support wsl2 gui applications\n")

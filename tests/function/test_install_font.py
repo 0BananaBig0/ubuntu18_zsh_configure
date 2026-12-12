@@ -393,6 +393,29 @@ class FontTests(unittest.TestCase):
         self.assertEqual(old.read_text(), "previous")
         self.assertEqual(list(dest.iterdir()), [old])
 
+    def test_last_glyph_query_failure_rolls_back_under_lock(self):
+        dest = self.fonts / "JuliaMono"
+        dest.mkdir(parents=True)
+        old = dest / "JuliaMono-Regular.ttf"
+        old.write_text("previous")
+        result = self.run_zsh(r'''
+            functions[normal_list]=$functions[fc-list]
+            fc-list() {
+                if [[ $1 == :charset=26cf ]]; then
+                    command flock -n "$FONT_TEST_HOME/.local/share/fonts/JuliaMono" true &&
+                        touch "$FONT_TEST_ROOT/unlocked"
+                    return 2
+                fi
+                normal_list "$@"
+            }
+            install_font_juliamono --user
+        ''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("U+26cf", result.stderr)
+        self.assertEqual(old.read_text(), "previous")
+        self.assertEqual(list(dest.iterdir()), [old])
+        self.assertFalse((self.root / "unlocked").exists())
+
     def test_glyph_query_error_is_distinct_from_missing_glyph(self):
         setup = r'''
             fc-list() {
