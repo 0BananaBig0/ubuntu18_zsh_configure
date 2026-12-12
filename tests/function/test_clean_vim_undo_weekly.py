@@ -80,6 +80,31 @@ class WeeklyUndoTests(unittest.TestCase):
         self.assertEqual(self.call_count(), 2)
         self.assertTrue(self.stamp.exists())
 
+    def test_unsafe_state_files_skip_cleanup(self):
+        for name in (self.stamp.name, self.stamp.name + ".lock"):
+            for kind in ("symlink", "fifo"):
+                with self.subTest(name=name, kind=kind):
+                    base = self.root / (name + "-" + kind)
+                    self.env["XDG_STATE_HOME"] = str(base)
+                    state_file = base / self.state.name / name
+                    state_file.parent.mkdir(parents=True)
+                    if kind == "symlink":
+                        target = base / "outside"
+                        target.write_text("keep me")
+                        state_file.symlink_to(target)
+                        os.utime(state_file, (1, 1), follow_symlinks=False)
+                    else:
+                        os.mkfifo(state_file)
+                        # Keep a reader open so a regressed writer cannot hang the test.
+                        self.addCleanup(os.close, os.open(state_file, os.O_RDONLY | os.O_NONBLOCK))
+                    os.utime(state_file, (1, 1))
+                    before = self.call_count()
+                    self.run_scheduler()
+                    if kind == "symlink":
+                        self.assertEqual(target.read_text(), "keep me")
+                        self.assertEqual(target.stat().st_mtime, 1)
+                    self.assertEqual(self.call_count(), before)
+
     def test_noninteractive_shells_and_missing_vimrc_are_skipped(self):
         self.run_scheduler(interactive=False)
         self.vimrc.unlink()
@@ -154,17 +179,17 @@ class WeeklyUndoTests(unittest.TestCase):
         old.write_text("undo history")
         timestamp = time.time() - 40 * 86400
         os.utime(old, (timestamp, timestamp))
-        bootstrap = self.root / "plugin.zsh"
-        bootstrap.write_text((REPO / "ubuntu18_zsh_configure.plugin.zsh").read_text().split(
-            "# Initialize some envs", 1,
-        )[0])
-        (self.root / "function").symlink_to(REPO / "function", target_is_directory=True)
+        plugin = REPO / "ubuntu18_zsh_configure.plugin.zsh"
+        self.env["HAPI_HOME"] = str(self.root / "hapi")
         result = subprocess.run(
-            ["zsh", "-fic", 'source "$1"', "plugin-test", str(bootstrap)],
+            ["zsh", "-fic", 'source "$1"', "plugin-test", str(plugin)],
             env=self.env, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "")
+        deadline = time.monotonic() + 3
+        while not self.stamp.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
         self.assertFalse(old.exists())
         self.assertTrue(self.stamp.exists())
 

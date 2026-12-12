@@ -95,6 +95,39 @@ class ConfigTests(unittest.TestCase):
         self.write(self.home / ".tessent_startup", "# fixture\n")
         self.run_zsh('backup_linux_config "$1"', blocked, succeeds=False)
 
+    def test_dracula_install_reports_failures_and_cleans_up(self):
+        work = self.root / "work"
+        work.mkdir()
+        for case in ("missing", "blocked", "directory", "source-dir", "source-link", "success"):
+            with self.subTest(case=case):
+                target = self.home / case / "Dracula.colorscheme"
+                if case == "blocked":
+                    target.parent.touch()
+                elif case == "directory":
+                    target.mkdir(parents=True)
+                result = self.run_zsh('''
+                    export TMPDIR="$1"
+                    fixture="$2"
+                    git() {
+                        mkdir -p -- "$argv[-1]" || return 1
+                        local theme="$argv[-1]/Dracula.colorscheme"
+                        case "$fixture" in
+                            missing) return 0 ;;
+                            source-dir) mkdir -- "$theme" ;;
+                            source-link) ln -s elsewhere "$theme" ;;
+                            *) print theme > "$theme" ;;
+                        esac
+                    }
+                    ensure_dracula_konsole "$3"
+                ''', work, case, target, succeeds=case == "success")
+                self.assertEqual(list(work.iterdir()), [])
+                if case == "success":
+                    self.assertEqual(target.read_text(), "theme\n")
+                else:
+                    self.assertNotIn("theme installed", result.stdout)
+                    if case.startswith("source-"):
+                        self.assertFalse(target.exists() or target.is_symlink())
+
     def test_terminal_backup_and_restore_handle_empty_directories(self):
         (self.home / ".local/share/konsole").mkdir(parents=True)
         self.run_zsh('backup_terminal_config "$1" 5', self.backup)

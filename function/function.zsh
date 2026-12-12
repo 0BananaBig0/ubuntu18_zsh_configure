@@ -85,7 +85,7 @@ function find_root_path() {
         for pattern in "${root_patterns[@]}"; do
             # Check if the pattern exists as a file or directory
             if [[ -e "$current_path/$pattern" ]]; then
-                echo "$current_path"
+                print -r -- "$current_path"
                 return 0
             fi
         done
@@ -94,7 +94,7 @@ function find_root_path() {
     done
 
     # Step 3: If no match, return the current path and echo a message
-    echo "$PWD"
+    print -r -- "$PWD"
     echo "Warning: You had better create a root-pattern file like .git in your project." >&2
     return 1
 }
@@ -218,10 +218,19 @@ function restore_terminal_config() {
 function _java_version_string() {
     emulate -L zsh
     unsetopt bash_rematch
-    local MATCH MBEGIN MEND
+    local MATCH MBEGIN MEND line token
     local -a match mbegin mend
-    [[ "$1" =~ '(^|[[:space:]])(openjdk|java)[[:space:]]+(version[[:space:]]+)?"?([0-9]+([._][0-9]+)*([-+][[:alnum:]._-]+)?)("|[[:space:]]|$)' ]] || return 1
-    print -r -- "${match[4]}"
+    local banner='^[[:blank:]]*(openjdk|java)[[:blank:]]+(version[[:blank:]]+)?([^[:space:]]+)'
+    local release_date='([[:blank:]]+[0-9]{4}-[0-9]{2}-[0-9]{2}([[:blank:]].*)?)?[[:space:]]*$'
+    for line in "${(@f)1}"; do
+        [[ "$line" =~ "${banner}${release_date}" ]] || continue
+        token="${match[3]}"
+        [[ "$token" == \"*\" ]] && token="${token[2,-2]}"
+        [[ "$token" =~ '^[0-9]+([._][0-9]+)*([-+][[:alnum:]._-]+)?$' ]] || continue
+        print -r -- "$token"
+        return 0
+    done
+    return 1
 }
 
 # 辅助：在 /usr/lib/jvm 中找可用的 JDK 根目录
@@ -267,7 +276,7 @@ function _check_java_version() {
     emulate -L zsh
     local output ver major
     output=$(java -version 2>&1) || return 1
-    ver=$(_java_version_string "${output%%$'\n'*}") || return 1
+    ver=$(_java_version_string "$output") || return 1
     [[ "$ver" == 1.* ]] && ver="${ver#1.}"
     major="${ver%%[^0-9]*}"
     (( 10#$major >= 11 ))
@@ -394,15 +403,21 @@ function ensure_dracula_konsole() {
     local tmpdir
     tmpdir=$(mktemp -d) || { echo "Failed to create temp dir" >&2; return 1; }
 
-    git clone --depth 1 https://github.com/dracula/konsole "$tmpdir/konsole" 2>/dev/null || {
-        echo "Failed to clone repository" >&2
-        rm -rf "$tmpdir"
-        return 1
+    {
+        git clone --depth 1 https://github.com/dracula/konsole "$tmpdir/konsole" 2>/dev/null || {
+            echo "Failed to clone repository" >&2
+            return 1
+        }
+        local theme="$tmpdir/konsole/Dracula.colorscheme"
+        if [[ ! -f "$theme" || -L "$theme" ]]; then
+            print -u2 -r -- "Expected a regular Dracula.colorscheme file"
+            return 1
+        fi
+        mkdir -p -- "${target:h}" || return 1
+        mv -T -- "$theme" "$target" || return 1
+    } always {
+        rm -rf -- "$tmpdir"
     }
-
-    mkdir -p "$(dirname "$target")"
-    mv "$tmpdir/konsole/Dracula.colorscheme" "$target"
-    rm -rf "$tmpdir"
 
     echo "Dracula theme installed at: $target"
 }

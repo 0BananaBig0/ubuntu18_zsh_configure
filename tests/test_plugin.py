@@ -28,6 +28,7 @@ class PluginTests(unittest.TestCase):
         text = PLUGIN.read_text()
         sections = []
         for start, end in (
+            ("# Support wsl2 gui applications\n", "# Perl settings\n"),
             ("# Qt6 settings\n", "# Mentor  settings\n"),
             ("# Mentor  settings\n", "# Synopsys settings\n"),
             ("# Synopsys settings\n", "# Alias pip3\n"),
@@ -100,6 +101,33 @@ class PluginTests(unittest.TestCase):
             print -r -- "$result"
         ''')
         self.assertEqual(output, "/")
+
+    def test_root_paths_keep_literal_backslashes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            project = Path(scratch) / r"project\test"
+            project.mkdir()
+            with self.subTest(marker=False):
+                output = self.run_zsh('HOME=$PWD:h; find_root_path 2>/dev/null; [[ $? == 1 ]]', cwd=project)
+                self.assertEqual(output, str(project))
+            (project / ".root").touch()
+            with self.subTest(marker=True):
+                self.assertEqual(self.run_zsh("find_root_path", cwd=project), str(project))
+
+    def test_wsl_preserves_display_and_fills_missing_defaults(self):
+        section = self.startup_sections(only="# Support wsl2 gui applications\n")
+        remote = "192.0.2.1 1234 192.0.2.2 22"
+        for ssh, display, expected in (
+            (remote, "localhost:11.0", "localhost:11.0"),
+            ("", ":1", ":1"),
+            (remote, "", "localhost:10.0"),
+            ("", "", ":0"),
+        ):
+            with self.subTest(ssh=ssh, display=display):
+                result = self.run_zsh(
+                    'grep() { return 0; }\nSSH_CONNECTION="$1" DISPLAY="$2"\n'
+                    + section + '\nprint -r -- "$DISPLAY"', ssh, display,
+                )
+                self.assertEqual(result, expected)
 
     def test_optional_installations_can_have_no_matching_directories(self):
         with tempfile.TemporaryDirectory() as scratch:

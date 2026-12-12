@@ -120,6 +120,27 @@ class CleanHapiLogsTests(unittest.TestCase):
         self.assertTrue(old.exists())
         self.assertFalse(self.stamp.exists())
 
+    def test_parent_after_link_or_missing_component_never_cleans_lexical_parent(self):
+        for weekly in (False, True):
+            for linked in (False, True):
+                with self.subTest(weekly=weekly, linked=linked):
+                    base = self.root / f"home-{weekly}-{linked}"
+                    (base / "logs").mkdir(parents=True)
+                    protected = self.log(directory=base / "logs")
+                    actual = self.log()
+                    child = base / "child"
+                    if linked:
+                        child.symlink_to(self.logs, target_is_directory=True)
+                    env = dict(self.env, HAPI_HOME=str(child / ".."))
+                    if weekly:
+                        self.run_weekly(env=env)
+                    else:
+                        self.assert_success(self.run_zsh("clean_hapi_logs", env=env))
+                    self.assertTrue(protected.exists())
+                    self.assertFalse((base / "logs" / self.stamp.name).exists())
+                    self.assertEqual(actual.exists(), not linked)
+                    self.assertEqual(self.stamp.exists(), weekly and linked)
+
     def test_replaced_log_directory_cannot_redirect_cleanup(self):
         swap = '''
             logs="$1" moved="$2" other="$3"

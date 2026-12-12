@@ -53,6 +53,10 @@ function _clean_vim_undo_weekly() {
         [[ -r "${HOME}/.vim/vimrc" ]] || return 0
         local state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/ubuntu18_zsh_configure"
         local stamp="${state_dir}/vim-undo-cleanup"
+        local state_file
+        for state_file in "$stamp" "$stamp.lock"; do
+            [[ ! -L "$state_file" && ( ! -e "$state_file" || -f "$state_file" ) ]] || return 0
+        done
         # Zsh's mtime qualifier checks seven days in seconds without a subprocess.
         local -a recent=("${stamp}"(Nms-604800))
         (( ${#recent} )) && return 0
@@ -65,6 +69,12 @@ function _clean_vim_undo_weekly() {
         # Another terminal may have finished cleanup before we acquired the lock.
         recent=("${stamp}"(Nms-604800))
         (( ${#recent} )) && return 0
-        clean_vim_undo >/dev/null && : >| "${stamp}"
+        clean_vim_undo >/dev/null || return 1
+        if [[ -e "$stamp" ]]; then
+            command touch -h -- "$stamp"
+        else
+            setopt noclobber
+            : > "$stamp"
+        fi
     ) &!
 }

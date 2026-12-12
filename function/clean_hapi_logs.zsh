@@ -2,11 +2,14 @@ function _hapi_enter_log_directory() {
     local home="${HAPI_HOME:-}"
     REPLY=''
     [[ -n "$home" ]] || return 0
-    if [[ "$home" != /* || "${home:A}" == / ]]; then
+    # Check the original path before resolving '..' through symbolic links.
+    [[ "$home" == /* && ! -d "$home" ]] && return 0
+    local resolved="${home:P}"
+    if [[ "$home" != /* || "$resolved" == / ]]; then
         print -u2 -r -- 'clean_hapi_logs: HAPI_HOME must be an absolute path other than /'
         return 1
     fi
-    local directory="${home:A}/logs"
+    local directory="$resolved/logs"
     if [[ -L "$directory" ]]; then
         print -u2 -r -- 'clean_hapi_logs: refusing a symlinked logs directory'
         return 1
