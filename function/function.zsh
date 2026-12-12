@@ -26,7 +26,7 @@ function add_to_env_var() {
     esac
 
     # zsh 原生间接引用方式
-    local current_value="${(P)var_name}"
+    local current_value="${(P)var_name-}"
 
     # 已存在的路径不重复添加，也不改变已有顺序
     if [[ ":$current_value:" == *":$new_path:"* ]]; then
@@ -78,10 +78,10 @@ function add_to_multiple_env_vars() {
 function find_root_path() {
     # Step 1: Define an array of root patterns
     local root_patterns=(".git" ".hg" ".projections.json" ".project" ".svn" ".root" ".vscode" "SConstruct")
-    local current_path="$PWD"
+    local current_path="$PWD" pattern
 
     # Step 2: Traverse up to the root
-    while [[ "$current_path" != "${HOME}" && "$current_path" != "/home/$SUDO_USER" && "$current_path" != "/" ]]; do
+    while [[ "$current_path" != "${HOME}" && "$current_path" != "/home/${SUDO_USER-}" && "$current_path" != "/" ]]; do
         for pattern in "${root_patterns[@]}"; do
             # Check if the pattern exists as a file or directory
             if [[ -e "$current_path/$pattern" ]]; then
@@ -424,6 +424,9 @@ function ensure_dracula_konsole() {
 
 function _codex_skills_git_context() {
     local name names
+    # Resolve only existing paths so a missing component cannot hide a later symlink.
+    [[ -d ${CODEX_HOME:-} ]] || return 1
+    CODEX_HOME="${CODEX_HOME:P}"
     names=$(git rev-parse --local-env-vars) || return 1
     for name in ${(f)names}; do
         case "$name" in
@@ -435,7 +438,7 @@ function _codex_skills_git_context() {
 
 function _codex_skills_checkout_status() {
     local top gitdir backlink records
-    if [[ $PWD == "${CODEX_HOME:A}" ]]; then
+    if [[ $PWD == / || "$CODEX_HOME/" == "$PWD/"* ]]; then
         print -u2 -- "Select a separate skills directory."
         return 1
     fi
@@ -472,7 +475,7 @@ function _codex_skills_checkout_status() {
 
 function _codex_skills_bootstrap() (
     local repo_url=$1 destination=$PWD tmpdir tracked rel parent source filemode
-    local -a missing conflicts modes
+    local -a missing conflicts modes pairs hashes
     tmpdir=$(mktemp -d "${destination:h}/.skills-bootstrap.XXXXXX") || return 1
     trap 'rm -rf -- "$tmpdir"' EXIT
     git clone --no-checkout -- "$repo_url" "$tmpdir" || return 1
@@ -501,7 +504,13 @@ function _codex_skills_bootstrap() (
             fi
         elif [[ ! -L $rel && ! -L $source && -d $rel && -d $source ]]; then
             continue  # An existing submodule is outside this checkout's file installation.
-        elif [[ ! -L $rel && ! -L $source && -f $rel && -f $source ]] && cmp -s -- "$rel" "$source"; then
+        elif [[ ! -L $rel && ! -L $source && -f $rel && -f $source ]]; then
+            # --stdin-paths reads lines. Keep unusual line endings out of that stream.
+            if [[ $source == *$'\n'* || $source == *$'\r' ]]; then
+                cmp -s -- "$rel" "$source" || conflicts+=("$rel")
+            else
+                pairs+=("./$rel" "$source")
+            fi
             if [[ $filemode == true ]]; then
                 zstat -A modes +mode -- "$rel" "$source" || return 1
                 (( (modes[1] ^ modes[2]) & 8#100 )) && conflicts+=("$rel")
@@ -510,6 +519,15 @@ function _codex_skills_bootstrap() (
             conflicts+=("$rel")
         fi
     done
+    if (( ${#pairs} )); then
+        # Hash the actual bytes of both files, without Git's checkout filters.
+        hashes=("${(@f)$(print -rl -- "${pairs[@]}" | git hash-object --no-filters --stdin-paths)}") || return 1
+        (( ${#hashes} == ${#pairs} )) || return 1
+        local i
+        for (( i=1; i<=${#pairs}; i+=2 )); do
+            [[ ${hashes[i]} == "${hashes[i+1]}" ]] || conflicts+=("${pairs[i]#./}")
+        done
+    fi
     if (( ${#conflicts} )); then
         print -u2 -- "Skills initialization conflicts in $PWD"
         printf '%s\n' "${(@u)conflicts}" >&2
@@ -529,8 +547,8 @@ function update_codex_skills() {
     local repo_url="git@gitee.com:banana33/skills.git"
     (
         local result changes ahead
-        _codex_skills_git_context || exit 1
         mkdir -p -- "$CODEX_HOME" || exit 1
+        _codex_skills_git_context || exit 1
         if [[ ! -e $CODEX_HOME/skills && ! -L $CODEX_HOME/skills ]]; then
             git clone -- "$repo_url" "$CODEX_HOME/skills" || exit 1
         fi
@@ -574,7 +592,7 @@ function status_codex_skills() (
 
 function is_remote_ssh() {
     # 1. 必须存在 SSH_CONNECTION 变量（SSH 会话的标志）
-    [[ -z "$SSH_CONNECTION" ]] && return 1
+    [[ -z "${SSH_CONNECTION-}" ]] && return 1
 
     # 2. 提取客户端 IP（第一个字段）
     local client_ip="${SSH_CONNECTION%% *}"

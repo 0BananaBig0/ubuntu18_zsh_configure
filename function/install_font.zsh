@@ -49,14 +49,19 @@ function _font_finalize() {
 
     print -r -- ""
     print -r -- "==> 验证"
-    local output
+    local output entry family
     local -a found
-    if ! output=$(fc-list | grep -iF -- "$keyword") || [[ -z "$output" ]]; then
+    output=$(fc-list -f '%{file}\t%{family}\n') || return 1
+    for entry in "${(@f)output}"; do
+        [[ "$entry" == "$dest/"*$'\t'* ]] || continue
+        family="${entry##*$'\t'}"
+        [[ "${(L)family}" == *"${(L)keyword}"* ]] && found+=("$entry")
+    done
+    if (( ! ${#found} )); then
         print -u2 -r -- "✘ fontconfig 没识别到 ${keyword}。请检查:"
         print -u2 -r -- "    ls -lZ ${(q)dest} | head"
         return 1
     fi
-    found=("${(@f)output}")
     print -r -- "✔ 已识别 ${#found} 条:"
     print -r -- "    ${found[1]}"
     (( ${#found} > 1 )) && print -r -- "    ${found[2]}"
@@ -159,7 +164,8 @@ function install_font_fantasque() {
         print -r -- "    解出 ${#ttfs} 个文件"
 
         _font_install_to "$dest" "${ttfs[@]}" || return 1
-        _font_finalize "$dest" "$font"
+        # Nerd Fonts also uses the shortened family name FantasqueSansM.
+        _font_finalize "$dest" "FantasqueSansM"
     } always {
         rm -rf "$work"
     }

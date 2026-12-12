@@ -93,6 +93,67 @@ class PluginTests(unittest.TestCase):
             (root / "a/.git").write_text("gitdir: elsewhere\n")
             self.assertEqual(self.run_zsh("find_root_path", cwd=nested), str(root / "a"))
 
+    def test_root_discovery_preserves_pattern(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / ".root").touch()
+            result = self.run_zsh('pattern=original; find_root_path >/dev/null; print -r -- "$pattern"', cwd=scratch)
+            self.assertEqual(result, "original")
+
+    def test_helpers_tolerate_unset_variables(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / ".root").touch()
+            result = self.run_zsh('''
+                unset SUDO_USER PLUGIN_TEST_ENV
+                setopt nounset errexit
+                add_to_env_var PLUGIN_TEST_ENV "$PWD"
+                find_root_path
+                print -r -- "$PLUGIN_TEST_ENV"
+            ''', cwd=scratch)
+            self.assertEqual(result.splitlines(), [scratch, scratch])
+
+    def test_strict_startup_preserves_options_and_loop_variables(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for options in ("nounset", "errexit", "nounset errexit", "nounset errexit errreturn pipefail"):
+                with self.subTest(options=options):
+                    result = subprocess.run(
+                        ["zsh", "-fc", '''
+                            script=original dir=original
+                            unsetopt extended_glob
+                            setopt ${=2}
+                            source "$1"
+                            [[ ! -o extended_glob && "$script" == original && "$dir" == original ]] || exit 2
+                            for option in ${=2}; do [[ -o $option ]] || exit 3; done
+                            print -rl -- "$PI_HOME" "$CARGO_HOME" "$XDG_CURRENT_DESKTOP"
+                        ''', "strict", str(PLUGIN), options],
+                        env={"HOME": scratch, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "KDE"}, cwd=scratch,
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.stdout.splitlines(), [scratch + "/.local/.codex_home/pi", scratch + "/.cargo", "KDE"])
+
+    def test_desktop_selection_preserves_preset_and_recognizes_sessions(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for preset, process, expected in (
+                ("KDE", "gnome-shell", "KDE"),
+                ("", "gnome-shell", "GNOME"),
+                ("", "gnome-session-b", "GNOME"),
+                ("", "xfce4-session", "XFCE"),
+            ):
+                with self.subTest(preset=preset, process=process):
+                    output = self.run_zsh('''
+                        HOME="$1" XDG_CURRENT_DESKTOP="$2" session="$3"
+                        ps() {
+                            print -r -- scanned > "$HOME/scanned"
+                            print -r -- "$session"
+                        }
+                        source "$4"
+                        print -r -- "$XDG_CURRENT_DESKTOP"
+                    ''', scratch, preset, process, PLUGIN)
+                    self.assertEqual(output, expected)
+                    if preset:
+                        self.assertFalse((Path(scratch) / "scanned").exists())
+
     def test_root_fallback_returns_current_directory_and_failure(self):
         output = self.run_zsh('''
             cd / || exit

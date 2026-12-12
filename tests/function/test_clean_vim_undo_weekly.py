@@ -8,6 +8,10 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "function/clean_vim_undo.zsh"
+WAIT_FOR_WORKER = '''
+    worker=$!
+    while [[ "$worker" == <1-> ]] && kill -0 "$worker" 2>/dev/null; do sleep 0.01; done
+'''
 
 
 class WeeklyUndoTests(unittest.TestCase):
@@ -25,7 +29,7 @@ class WeeklyUndoTests(unittest.TestCase):
         self.env.update(HOME=str(self.root), XDG_STATE_HOME=str(self.root / "state"))
         self.env.pop("SUDO_USER", None)
 
-    def command(self, cleanup="return 0", interactive=True):
+    def command(self, cleanup="return 0", interactive=True, wait=True):
         code = '''
             source "$1" || exit
             UNDO_WEEKLY_TEST_CALLS="$2"
@@ -35,6 +39,8 @@ class WeeklyUndoTests(unittest.TestCase):
             }
             _clean_vim_undo_weekly
         '''
+        if wait:
+            code += WAIT_FOR_WORKER
         return ["zsh", "-fic" if interactive else "-fc", code,
                 "weekly-test", str(SCRIPT), str(self.calls)]
 
@@ -126,11 +132,15 @@ class WeeklyUndoTests(unittest.TestCase):
 
     def test_slow_cleanup_does_not_block_shell_startup(self):
         process = subprocess.Popen(
-            self.command("sleep 0.8; return 0"), env=self.env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            self.command("sleep 0.8; return 0", wait=False), env=self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
-            self.assertEqual(process.wait(timeout=0.5), 0)
+            self.assertEqual(process.communicate(timeout=0.5), (b"", b""))
+            self.assertEqual(process.returncode, 0)
+        except subprocess.TimeoutExpired:
+            process.communicate(timeout=3)
+            self.fail("detached worker kept the shell's output pipes open")
         finally:
             # Wait for the detached worker before removing its fixture directories.
             deadline = time.monotonic() + 3
@@ -156,7 +166,7 @@ class WeeklyUndoTests(unittest.TestCase):
             _clean_vim_undo_weekly
         '''
         result = subprocess.run(
-            ["zsh", "-fic", code, "weekly-test", str(SCRIPT), str(trace)],
+            ["zsh", "-fic", code + WAIT_FOR_WORKER, "weekly-test", str(SCRIPT), str(trace)],
             env=self.env, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)

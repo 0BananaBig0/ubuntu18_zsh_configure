@@ -58,7 +58,12 @@ class FontTests(unittest.TestCase):
             }
             restorecon() { return 0; }
             fc-cache() { return 0; }
-            fc-list() { print -rl -- "$FONT_TEST_HOME/.local/share/fonts"/**/*.ttf(N); }
+            fc-list() {
+                local file
+                for file in "$FONT_TEST_HOME/.local/share/fonts"/**/*.ttf(N); do
+                    printf '%s\t%s\n' "$file" "${file:h:t}"
+                done
+            }
         '''
         return subprocess.run(
             ["zsh", "-f", "-c", setup + code, "font-test", str(self.script), str(self.root)],
@@ -71,7 +76,7 @@ class FontTests(unittest.TestCase):
     def test_finalize_counts_zero_one_two_and_three_matches(self):
         for count in range(4):
             with self.subTest(count=count):
-                lines = "\n".join("FantasqueSansMono " + str(i) for i in range(count))
+                lines = "\n".join(f"/tmp/font-test/face {i}.ttf\tFantasqueSansMono" for i in range(count))
                 result = self.run_zsh(
                     'fc-list() { print -r -- "' + lines + '"; }\n'
                     '_font_finalize /tmp/font-test FantasqueSansMono'
@@ -79,12 +84,38 @@ class FontTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if count else 1, result.stdout)
                 self.assertEqual("已识别" in result.stdout, bool(count), result.stdout)
 
+    def test_finalize_requires_a_matching_font_inside_destination(self):
+        result = self.run_zsh(r'''
+            fc-list() {
+                printf '%s\t%s\n' \
+                    '/usr/share/fonts/JuliaMono-Regular.ttf' JuliaMono \
+                    "$FONT_TEST_ROOT/JuliaMono-old/JuliaMono.ttf" JuliaMono \
+                    "$FONT_TEST_ROOT/JuliaMono/JuliaMono.ttf" Other
+            }
+            _font_finalize "$FONT_TEST_ROOT/JuliaMono" JuliaMono
+        ''')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("已识别", result.stdout)
+
+    def test_finalize_counts_only_matching_destination_entries(self):
+        result = self.run_zsh(r'''
+            fc-list() {
+                printf '%s\t%s\n' \
+                    '/elsewhere/JuliaMono.ttf' JuliaMono \
+                    "$FONT_TEST_ROOT/with spaces/face.ttf" juliamono
+            }
+            _font_finalize "$FONT_TEST_ROOT/with spaces" JuliaMono
+        ''')
+        self.assert_success(result)
+        self.assertIn("已识别 1 条", result.stdout)
+        self.assertNotIn("/elsewhere/", result.stdout)
+
     def test_finalize_propagates_cache_and_font_query_failures(self):
         for failure in ("fc-cache", "fc-list", "restorecon"):
             with self.subTest(failure=failure):
                 result = self.run_zsh('''
-                    fc-list() { print -rl -- 'JuliaMono A' 'JuliaMono B' 'JuliaMono C'; }
-                ''' + failure + '''() { print -rl -- 'JuliaMono A' 'JuliaMono B' 'JuliaMono C'; return 1; }
+                    fc-list() { print -r -- '/tmp/font-test/face.ttf\tJuliaMono'; }
+                ''' + failure + '''() { print -r -- '/tmp/font-test/face.ttf\tJuliaMono'; return 1; }
                     _font_finalize /tmp/font-test JuliaMono
                 ''')
                 self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -96,7 +127,7 @@ class FontTests(unittest.TestCase):
                 [[ -f "$FONT_TEST_ROOT/labels" && "${@[-1]}" == /tmp/font-test ]] || return 1
                 print -r -- refreshed > "$FONT_TEST_ROOT/cache"
             }
-            fc-list() { print -rl -- 'JuliaMono A' 'JuliaMono B' 'JuliaMono C'; }
+            fc-list() { print -r -- '/tmp/font-test/face.ttf\tJuliaMono'; }
             _font_finalize /tmp/font-test JuliaMono
         ''')
         self.assert_success(result)
@@ -236,7 +267,12 @@ class FontTests(unittest.TestCase):
                         esac
                     }
                     chown() { return 0; }
-                    fc-list() { print -rl -- "$FONT_TEST_ROOT/system/fonts"/**/*.ttf(N); }
+                    fc-list() {
+                        local file
+                        for file in "$FONT_TEST_ROOT/system/fonts"/**/*.ttf(N); do
+                            printf '%s\\t%s\\n' "$file" "${file:h:t}"
+                        done
+                    }
                 ''' + function + " --only-regular")
                 self.assert_success(result)
                 installed = self.root / "system/fonts" / family / (family + "-Regular.ttf")

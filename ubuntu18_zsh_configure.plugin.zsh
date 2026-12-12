@@ -3,7 +3,12 @@
 0="${${ZERO:-${0:#$ZSH_ARGZERO}}:-${(%):-%N}}"
 0="${${(M)0:#/*}:-$PWD/$0}"
 PLUGIN_DIR="${0:h}"
-# Method 1: Source all scripts from lib directory
+
+# Keep optional-path failures, unset variables and loop counters local to startup.
+() {
+setopt localoptions extended_glob
+unsetopt nounset errexit errreturn
+local script dir p OS_PATH node_versions
 for script in "${PLUGIN_DIR}"/function/*.zsh(.N); do
     source "${script}"
 done
@@ -19,7 +24,6 @@ export XDG_CURRENT_DESKTOP=$XDG_CURRENT_DESKTOP # for showing icons
 export PYTHONPATH=$PYTHONPATH # for python -m pip install modules
 # Prevent exe files from appearing in auto-completion
 FIGNORE=".exe"
-setopt extended_glob  # Enable Zsh extended globbing
 alias rp='realpath'
 
 
@@ -56,28 +60,21 @@ MODE_INDICATOR="%F{white}<<<%f"
 add_to_multiple_env_vars "/usr"
 add_to_multiple_env_vars "/usr/local"
 add_to_multiple_env_vars "${HOME}/.local"
-# Check if a desktop environment is currently running by looking for common desktop processes
-if ! ps -e | grep -q -E "gnome*|xfce4*"; then
-    # Check if any XFCE-related binaries exist (loop through known binaries)
-    xfce_binaries=($(find /usr/bin -name 'xfce*'))
-    for bin in "${xfce_binaries[@]}"; do
-        if command -v "$bin" >/dev/null 2>&1; then
-            export XDG_CURRENT_DESKTOP="XFCE"
-            break
-        fi
+# Prefer the session's setting. Linux may truncate process names to 15 characters.
+if [[ -z "$XDG_CURRENT_DESKTOP" ]]; then
+    local process
+    for process in "${(@f)$(ps -u "$EUID" -o comm= 2>/dev/null)}"; do
+        case "$process" in
+            gnome-shell|gnome-session|gnome-session-b*) XDG_CURRENT_DESKTOP=GNOME; break ;;
+            xfce4-session|xfwm4) XDG_CURRENT_DESKTOP=XFCE; break ;;
+        esac
     done
-    # If no XFCE binaries found, check for GNOME-related binaries (loop through known binaries)
-    gnome_binaries=($(find /usr/bin -name 'gnome*'))
-    for bin in "${gnome_binaries[@]}"; do
-        if command -v "$bin" >/dev/null 2>&1; then
-            export XDG_CURRENT_DESKTOP="GNOME"
-            break
+    if [[ -z "$XDG_CURRENT_DESKTOP" ]]; then
+        if command -v gnome-shell >/dev/null || command -v gnome-session >/dev/null; then
+            XDG_CURRENT_DESKTOP=GNOME
+        else
+            XDG_CURRENT_DESKTOP=XFCE
         fi
-    done
-    # For some applications, even if you don't have any desktop environment installed,
-    # the XDG_CURRENT_DESKTOP variable must not be empty.
-    if [ -z "$XDG_CURRENT_DESKTOP" ]; then
-        export XDG_CURRENT_DESKTOP="XFCE"
     fi
 fi
 
@@ -321,3 +318,4 @@ _clean_vim_undo_weekly
 
 # Clean old HAPI logs after HAPI_HOME is configured.
 _clean_hapi_logs_weekly
+}

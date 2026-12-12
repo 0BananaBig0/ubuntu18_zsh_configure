@@ -93,6 +93,13 @@ class CleanVimUndoTests(unittest.TestCase):
         self.vimrc.write_text("let &undodir = " + self.vim_string(setting) + "\n")
         self.assert_success(self.run_cleanup())
 
+    def test_missing_component_before_parent_cannot_redirect_cleanup(self):
+        old = self.file("old", 40)
+        missing = self.root / "missing" / ".." / self.undo.name
+        self.vimrc.write_text("let &undodir = " + self.vim_string(str(missing)) + "\n")
+        self.assert_success(self.run_cleanup())
+        self.assertTrue(old.exists())
+
     def test_directory_names_are_not_expanded_as_wildcards(self):
         literal = self.root / "undo[1]"
         literal.mkdir()

@@ -139,6 +139,63 @@ class UpdateCodexSkillsTests(unittest.TestCase):
                         (self.skills / ".git").unlink()
                         self.skills.rmdir()
 
+    def test_skills_link_cannot_publish_an_ancestor_of_codex_home(self):
+        self.check_ancestor_link()
+
+    def test_ancestor_check_resolves_links_after_home_creation(self):
+        self.check_ancestor_link(missing_parent=True)
+
+    def check_ancestor_link(self, missing_parent=False):
+        parent = self.root / "account"
+        self.git(self.root, "clone", "-q", str(self.origin), str(parent))
+        self.home = parent / "config" / "codex"
+        self.home.mkdir(parents=True)
+        (self.home / "skills").symlink_to("../..", target_is_directory=True)
+        if missing_parent:
+            (self.root / "alias").symlink_to(self.home, target_is_directory=True)
+            self.home = self.root / "missing" / ".." / "alias"
+        (parent / "outside").write_text("not a skill")
+        self.git(parent, "add", "outside")
+        before = self.git(parent, "rev-parse", "HEAD")
+        staged = self.git(parent, "diff", "--cached")
+        status = self.invoke("status_codex_skills")
+        upload = self.update("publish skills")
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
+        self.assertEqual(self.git(parent, "rev-parse", "HEAD"), before)
+        self.assertEqual(self.git(parent, "diff", "--cached"), staged)
+        self.assertNotEqual(status.returncode, 0)
+        self.assertNotEqual(upload.returncode, 0)
+
+    def test_bootstrap_compares_binary_files_in_bulk_before_installation(self):
+        self.skills.mkdir(parents=True)
+        names = [f"item {i:03}" for i in range(100)] + ["new\nline", "trailing\r"]
+        for name in names:
+            for root in (self.source, self.skills):
+                (root / name).write_bytes(b"same\0binary")
+        self.git(self.source, "add", ".")
+        self.git(self.source, "commit", "-qm", "binary fixtures")
+        self.git(self.source, "push", "-q", str(self.origin), "main")
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        calls = self.root / "calls"
+        wrapper = fake_bin / "cmp"
+        wrapper.write_text('#!/bin/sh\necho cmp >> "$CALLS"\nexec "$REAL_CMP" "$@"\n')
+        wrapper.chmod(0o755)
+        env = dict(PATH=str(fake_bin) + os.pathsep + self.env["PATH"],
+                   CALLS=str(calls), REAL_CMP=shutil.which("cmp"))
+        late = self.skills / "item 099"
+        late.write_bytes(b"same\0change")
+        result = self.update(**env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(late.name, result.stderr)
+        self.assertFalse((self.skills / "a-missing").exists())
+        self.assertFalse((self.skills / ".git").exists())
+        late.write_bytes(b"same\0binary")
+        retry = self.update(**env)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertTrue((self.skills / "a-missing").is_file())
+        self.assertLess(len(calls.read_text().splitlines()) if calls.exists() else 0, 10)
+
     def test_bootstrap_reports_conflicts_before_installing_anything(self):
         self.skills.mkdir(parents=True)
         (self.skills / "same").write_text("local edit\n")
