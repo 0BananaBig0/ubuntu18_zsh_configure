@@ -614,12 +614,16 @@ function _codex_skills_git_context() {
     done
 }
 
-function _codex_skills_checkout_status() {
-    local top gitdir backlink records
-    if [[ $PWD == / || "$CODEX_HOME/" == "$PWD/"* ]]; then
+function _codex_skills_check_target() {
+    if [[ $1 == / || "$CODEX_HOME/" == "$1/"* ]]; then
         print -u2 -- "Select a separate skills directory."
         return 1
     fi
+}
+
+function _codex_skills_checkout_status() {
+    local top gitdir backlink records
+    _codex_skills_check_target "$PWD" || return 1
     if [[ -L .git ]]; then
         print -u2 -- "Skills Git directory is a symbolic link: $PWD/.git"
         return 1
@@ -729,6 +733,7 @@ function update_codex_skills() {
         local skills_dir="$CODEX_HOME/skills" lock_path
         # Keep the lock beside the physical checkout so it also covers clone and bootstrap.
         IFS= read -r -d '' lock_path < <(command realpath -m -z -- "$skills_dir") || exit 1
+        _codex_skills_check_target "$lock_path" || exit 1
         lock_path="${lock_path:h}/.${lock_path:t}-update.lock"
         zmodload zsh/system || exit 1
         : >> "$lock_path" || exit 1

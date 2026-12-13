@@ -396,6 +396,7 @@ class UpdateCodexSkillsTests(unittest.TestCase):
         self.assertEqual(self.git(parent, "diff", "--cached"), staged)
         self.assertNotEqual(status.returncode, 0)
         self.assertNotEqual(upload.returncode, 0)
+        self.assertFalse((self.root / ".account-update.lock").exists())
 
     def test_bootstrap_compares_binary_files_in_bulk_before_installation(self):
         self.skills.mkdir(parents=True)
