@@ -85,6 +85,11 @@ on the first launch at least seven days after a successful check. Each log
 folder has its own `.hapi-log-cleanup` timestamp and lock. No cleanup runs
 when no interactive shell starts; use `clean_hapi_logs` to run it immediately.
 
+Run `update_agent_tool` to update all installed managed components, or pass
+one or more targets such as `update_agent_tool extensions workflows`.
+Use `update_agent_tool --help` to list targets. Review any proposed skill
+or policy changes before accepting. Restart affected clients after updating.
+
 Use `status_codex_skills` to inspect the skills checkout, including new files.
 `update_codex_skills ''` pulls an existing checkout or initializes one without
 a second fetch. Supplying a commit message also publishes local changes.

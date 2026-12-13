@@ -44,6 +44,20 @@ class PluginTests(ZshTestCase):
             "/data/", "${TEST_PREFIX}/data/"
         )
 
+    def test_update_agent_tool_forwards_components_and_exit_status(self):
+        with tempfile.TemporaryDirectory(prefix="agent tools ") as home:
+            result = subprocess.run(["zsh", "-fs", "--", str(PLUGIN)], input="""
+                source "$1" || exit 1
+                python3() { print -rl -- "$@"; return 17; }
+                update_agent_tool extensions workflows --agent-dir "custom agent"
+            """, cwd=home, capture_output=True, text=True, timeout=5,
+                env={"HOME": home, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"})
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                "-B", f"{home}/.local/.codex_home/codex/skills/manage-codex-workflows/scripts/update.py",
+                "extensions", "workflows", "--agent-dir", "custom agent",
+            ])
+
     def test_zinit_can_compile_plugin_and_helpers(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
