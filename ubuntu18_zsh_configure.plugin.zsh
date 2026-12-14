@@ -351,7 +351,7 @@ if [ -d "${BOSIOS}" ]; then
 
     # Configure eda
     if [[ -s "/data/eda/bashrc/bashrc.eda" ]]; then
-        source /data/eda/bashrc/bashrc.eda
+        source /data/eda/bashrc/bashrc.eda >/dev/null
     fi
 fi
 
