@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -48,6 +49,29 @@ class HapiCodexTests(unittest.TestCase):
         )
         self.assertEqual(list(self.codex_home.iterdir()), [self.config])
         self.assertEqual(self.config.read_text(), '# Existing Codex configuration\n')
+
+    @unittest.skipUnless(shutil.which("node"), "npm launcher requires Node.js")
+    def test_npm_launcher_runs_native_hapi_and_falls_back_if_missing(self):
+        launcher = self.bin_dir.parent / "npm prefix/@twsxtd/hapi/bin/hapi.cjs"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(
+            '#!/usr/bin/env node\n'
+            'exports.getBinaryPath = () => __dirname + "/native hapi";\n'
+            'if (require.main === module) {\n'
+            '  process.stdout.write([process.env.CODEX_HOME, ...process.argv.slice(2), ""].join("\\0"));\n'
+            '  process.exitCode = 91;\n'
+            '}\n'
+        )
+        launcher.chmod(0o755)
+        hapi = self.bin_dir / "hapi"
+        native = hapi.rename(launcher.with_name("native hapi"))
+        hapi.symlink_to(launcher)
+
+        args = ["--", "prompt with spaces", ""]
+        self.check_launch("c_hapi", args, args, status=37)
+        self.check_launch("tc_hapi", args, ["-c", 'model_provider="custom"', *args])
+        native.unlink()
+        self.check_launch("c_hapi", args, args, status=91)
 
     def test_default_launch_has_no_provider_override(self):
         self.check_launch("c_hapi", [], [])

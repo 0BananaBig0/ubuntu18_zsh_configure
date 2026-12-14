@@ -859,7 +859,15 @@ function tcodex() {
 }
 
 function c_hapi() {
-    command hapi codex "$@"
+    # Let Zsh wait for HAPI's terminal cleanup when Ctrl-C interrupts startup.
+    local launcher=${commands[hapi]-} native
+    if [[ ${launcher:A} == */@twsxtd/hapi/bin/hapi.cjs ]] &&
+        native=$(command node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "${launcher:A}" 2>/dev/null) &&
+        [[ $native == /* && -f $native && -x $native ]]; then
+        command "$native" codex "$@"
+    else
+        command hapi codex "$@"
+    fi
 }
 
 function tc_hapi() {
