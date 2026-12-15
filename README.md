@@ -80,6 +80,11 @@ skips logs for running local processes, symlinks, and subdirectories. This
 leaves HAPI's database and session state untouched. The plugin defaults
 `HAPI_HOME` to `$HOME/.local/.codex_home/hapi` unless you already set it.
 
+CodeBuddy stores its configuration and data in `$CODEBUDDY_CONFIG_DIR`. The
+plugin defaults it to `$HOME/.local/.codex_home/codebuddy` unless you already set
+it, so a preset value is respected. Move an existing `~/.codebuddy` directory to
+that path to keep settings, skills, history and session state after a restart.
+
 Interactive startup checks in the background on the first launch and again
 on the first launch at least seven days after a successful check. Each log
 folder has its own `.hapi-log-cleanup` timestamp and lock. No cleanup runs

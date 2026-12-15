@@ -49,6 +49,9 @@ export GIT_EDITOR="gvim"
 export AGENT_HOMES="${HOME}/.local/.codex_home"
 export CODEX_HOME="${AGENT_HOMES}/codex"
 export CLAUDE_CONFIG_DIR="${AGENT_HOMES}/claude"
+# CodeBuddy stores its configuration and data under CODEBUDDY_CONFIG_DIR.
+# Keep an explicit user setting; otherwise default to the relocated home.
+export CODEBUDDY_CONFIG_DIR="${CODEBUDDY_CONFIG_DIR:-${AGENT_HOMES}/codebuddy}"
 alias install_codex='sh "$HOME/.local/bin/install_codex.sh"'
 alias update_agent_tool='python3 -B "$CODEX_HOME/skills/manage-codex-workflows/scripts/update.py"'
 export HAPI_HOME="${HAPI_HOME:-${AGENT_HOMES}/hapi}"

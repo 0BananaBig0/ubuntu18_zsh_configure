@@ -58,6 +58,24 @@ class PluginTests(ZshTestCase):
                 "extensions", "workflows", "--agent-dir", "custom agent",
             ])
 
+    def test_codebuddy_config_dir_defaults_and_respects_override(self):
+        with tempfile.TemporaryDirectory(prefix="codebuddy home ") as home:
+            for preset, expected in (
+                (None, f"{home}/.local/.codex_home/codebuddy"),
+                (f"{home}/custom-codebuddy", f"{home}/custom-codebuddy"),
+            ):
+                with self.subTest(preset=preset):
+                    env = {"HOME": home, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"}
+                    if preset:
+                        env["CODEBUDDY_CONFIG_DIR"] = preset
+                    result = subprocess.run(
+                        ["zsh", "-fs", "--", str(PLUGIN)],
+                        input='source "$1" || exit 1\nprint -r -- "$CODEBUDDY_CONFIG_DIR"\n',
+                        cwd=home, capture_output=True, text=True, timeout=5, env=env,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def test_zinit_can_compile_plugin_and_helpers(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
