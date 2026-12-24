@@ -9,7 +9,9 @@ PLUGIN_DIR="${0:h}"
 setopt localoptions glob extended_glob bare_glob_qual
 unsetopt nounset errexit errreturn ksharrays ignorebraces shwordsplit markdirs
 local script dir p OS_PATH
+source "${PLUGIN_DIR}/function/eda.zsh" || return 1
 for script in "${PLUGIN_DIR}"/function/*.zsh(-.N); do
+    [[ ${script:t} == eda.zsh ]] && continue
     source "${script}" || return 1
 done
 local helper
