@@ -35,9 +35,20 @@ def overlaps(a, b):
 def discover():
     # Read only the literal sshfs command format used by these units. Never eval it.
     targets = {}
+    ancestors = set()
     for file in sorted(UNITS.glob(PREFIX + "*.service")):
         text = re.sub(r"\\\n\s*", " ", file.read_text())
-        starts = re.findall(r"^ExecStart=(.*)$", text, re.M)
+        section = None
+        starts = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "ExecStart":
+                if section != "[Service]":
+                    raise ValueError(f"misplaced ExecStart in {file}")
+                starts.append(value.strip())
         if len(starts) != 1 or not re.fullmatch(r"sshfs-remote-eda-[\w.-]+\.service", file.name):
             raise ValueError(f"invalid service: {file}")
         args = starts[0].split()
@@ -46,8 +57,9 @@ def discover():
         user, _, location = args[-2].partition("@")
         ip, _, remote = location.partition(":")
         source, target = mapping(user, ip, remote, args[-1])
-        if any(overlaps(target, other) for other in targets):
+        if target in targets or target in ancestors or any(p in targets for p in target.parents):
             raise ValueError(f"conflicting mount in {file}")
+        ancestors.update(target.parents)
         targets[target] = (file.name, source)
     return targets
 
@@ -110,6 +122,9 @@ def create():
     label = target.relative_to(base) if base in target.parents else target.relative_to("/")
     file = UNITS / (PREFIX + "-".join(label.parts) + ".service")
     content = render(source, target, args.ip)
+    # A dangling link would silently enable a freshly created disabled unit.
+    if any(UNITS.glob("*.wants/" + file.name)) or any(UNITS.glob("*.requires/" + file.name)):
+        raise ValueError(f"existing startup link for {file.name}")
     if file.exists() or file.is_symlink():
         raise ValueError(f"service already exists: {file}")
     target.mkdir(parents=True, exist_ok=True)
@@ -118,7 +133,10 @@ def create():
         stream.write(content)
     print(f"Created {file}", flush=True)
     command = ["daemon-reload"] if args.disenable else ["enable", file.name]
-    subprocess.run(["systemctl", "--user", *command], check=True)
+    try:
+        subprocess.run(["systemctl", "--user", *command], check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"{error}\nUnit saved. Retry with systemctl --user {' '.join(command)}")
 
 
 if __name__ == "__main__":
@@ -128,5 +146,5 @@ if __name__ == "__main__":
                 print(unit, src, path)
         else:
             create()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError) as error:
         sys.exit(f"SSHFS: {error}")

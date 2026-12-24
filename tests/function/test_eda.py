@@ -150,6 +150,19 @@ sshfs-remote-eda-test-bak.service masked enabled"""
                 if action == "eda-off":
                     self.assertIn("-u /tmp/lab", result.stderr)
 
+    def test_misplaced_or_ambiguous_start_cannot_unmount(self):
+        unit = self.units / "sshfs-remote-eda-test-bak.service"
+        start = "ExecStart=/usr/bin/sshfs test@192.168.6.20:/data/bak /home/banana/remote_eda/test/bak"
+        for content in ("[Unit]\n" + start, "[Service]\n" + start + "\n  ExecStart = /bin/false"):
+            with self.subTest(content=content):
+                unit.write_text(content)
+                result = self.run_helper("eda-off", MOUNTS)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("--user stop", result.stderr)
+                self.assertNotIn("-u /home", result.stderr)
+        unit.write_text("[Service]\n  " + start.replace("ExecStart=", "ExecStart = "))
+        self.assertEqual(self.run_helper("eda-enable").returncode, 0)
+
     def test_malformed_unit_blocks_changes(self):
         (self.units / "sshfs-remote-eda-invalid.service").write_text("ExecStart=/bin/false")
         result = self.run_helper("eda-enable")
@@ -218,7 +231,19 @@ class CreateTests(unittest.TestCase):
         self.assertFalse(self.log.exists())
         self.assertFalse(list(self.units.glob("*.service")))
 
+    def test_disenable_refuses_a_leftover_startup_link(self):
+        unit = self.units / "sshfs-remote-eda-lab-projects.service"
+        link = self.units / "default.target.wants" / unit.name
+        link.parent.mkdir(parents=True)
+        link.symlink_to(unit)
+        result = self.create(*self.args, "--disenable")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(unit.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(self.log.exists())
+
     def test_systemctl_error_is_reported(self):
         result = self.create(*self.args, rc=5)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("systemctl", result.stderr)
+        self.assertIn("systemctl --user enable sshfs-remote-eda-lab-projects.service", result.stderr)
