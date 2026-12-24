@@ -1,5 +1,6 @@
 import subprocess
 import unittest
+import tempfile
 from pathlib import Path
 
 
@@ -11,6 +12,19 @@ fuse.sshfs test@192.168.6.20:/data/workspaces/test /home/banana/remote_eda/test/
 
 
 class EdaTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.units = self.root / "systemd/user"
+        self.units.mkdir(parents=True)
+        for row in MOUNTS.splitlines():
+            _, source, target = row.split()
+            name = target.split("/remote_eda/")[1].replace("/", "-")
+            (self.units / f"sshfs-remote-eda-{name}.service").write_text(
+                "[Service]\nExecStart=/usr/bin/sshfs -o BatchMode=yes " + chr(92) + "\n  "
+                + source + " " + target + "\n")
+
     def run_helper(self, action, mounts="", online=True, busy=False, before="", unit_files="", rc=0):
         self.assertTrue(HELPER.exists(), "missing EDA commands")
         result = subprocess.run(["zsh", "-fc", """
@@ -42,7 +56,7 @@ class EdaTests(unittest.TestCase):
             "$5"
         """, "test", str(HELPER), mounts,
             str(int(not online)), str(int(busy)), action, before, unit_files, str(rc)],
-            env={"HOME": "/home/banana", "PATH": "/nonexistent"},
+            env={"HOME": "/home/banana", "PATH": "/usr/bin", "XDG_CONFIG_HOME": str(self.root)},
             executable="/usr/bin/zsh", capture_output=True, text=True, timeout=3)
         return result
 
@@ -120,3 +134,116 @@ sshfs-remote-eda-test-bak.service masked enabled"""
         result = self.run_helper("eda-status", MOUNTS, rc=1)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout.count("mounted (startup unknown)"), 4)
+
+    def test_other_host_and_custom_target_are_discovered(self):
+        extra = "sshfs-remote-eda-lab.service"
+        (self.units / extra).write_text(
+            "[Service]\nExecStart=/usr/bin/sshfs lab@192.0.2.3:/work /tmp/lab\n")
+        new_mount = MOUNTS + "\nfuse.sshfs lab@192.0.2.3:/work /tmp/lab"
+        for action in ("eda-enable", "eda-disable", "eda-on", "eda-off", "eda-status"):
+            with self.subTest(action=action):
+                result = self.run_helper(action, new_mount)
+                self.assertIn(extra, result.stderr)
+                if action in ("eda-on", "eda-status"):
+                    self.assertIn("192.0.2.3 SSH online", result.stdout)
+                    self.assertIn("/tmp/lab mounted", result.stdout)
+                if action == "eda-off":
+                    self.assertIn("-u /tmp/lab", result.stderr)
+
+    def test_misplaced_or_ambiguous_start_cannot_unmount(self):
+        unit = self.units / "sshfs-remote-eda-test-bak.service"
+        start = "ExecStart=/usr/bin/sshfs test@192.168.6.20:/data/bak /home/banana/remote_eda/test/bak"
+        for content in ("[Unit]\n" + start, "[Service]\n" + start + "\n  ExecStart = /bin/false"):
+            with self.subTest(content=content):
+                unit.write_text(content)
+                result = self.run_helper("eda-off", MOUNTS)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("--user stop", result.stderr)
+                self.assertNotIn("-u /home", result.stderr)
+        unit.write_text("[Service]\n  " + start.replace("ExecStart=", "ExecStart = "))
+        self.assertEqual(self.run_helper("eda-enable").returncode, 0)
+
+    def test_malformed_unit_blocks_changes(self):
+        (self.units / "sshfs-remote-eda-invalid.service").write_text("ExecStart=/bin/false")
+        result = self.run_helper("eda-enable")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("--user enable", result.stderr)
+
+
+class CreateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.target = self.home / "remote_eda/lab/projects"
+        self.units = self.home / ".config/systemd/user"
+        self.log = self.home / "calls"
+        stub = self.home / "systemctl"
+        stub.write_text('#!/bin/sh\necho "$@" >> "$HOME/calls"\nexit "$RC"\n')
+        stub.chmod(0o700)
+        self.args = ["--ip", "192.0.2.5", "--user", "lab", "--remote_path", "/projects",
+                     "--local_path", str(self.target)]
+
+    def create(self, *args, rc=0):
+        return subprocess.run(["zsh", "-fc", 'source "$1"; shift; sshfs-create "$@"',
+                               "test", str(HELPER), *args], cwd=self.home,
+                              env={"HOME": str(self.home), "PATH": f"{self.home}:/usr/bin",
+                                   "RC": str(rc)}, capture_output=True, text=True, timeout=4)
+
+    def test_default_enabled_without_start_and_duplicate_refused(self):
+        result = self.create(*self.args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.target.is_dir())
+        unit, = self.units.glob("sshfs-remote-eda-*.service")
+        content = unit.read_text()
+        self.assertIn("lab@192.0.2.5:/projects", content)
+        self.assertIn(str(self.target), content)
+        self.assertIn("ConnectTimeout=4", content)
+        self.assertIn("Restart=no", content)
+        calls = self.log.read_text().splitlines()
+        self.assertIn("--user enable " + unit.name, calls)
+        self.assertFalse(any("start" in c or "--now" in c for c in calls))
+        for dest in (self.target, self.target / "child", self.target.parent):
+            self.assertNotEqual(self.create(*self.args[:-1], str(dest)).returncode, 0)
+        self.assertEqual(unit.read_text(), content)
+        self.assertEqual(self.log.read_text().splitlines(), calls)
+
+    def test_disenable_and_help(self):
+        help_result = self.create("--help")
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn("--disenable", help_result.stdout)
+        self.assertFalse(self.log.exists())
+        result = self.create(*self.args, "--disenable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual(self.log.read_text().splitlines(), ["--user daemon-reload"])
+
+    def test_bad_arguments_and_occupied_directory_do_not_write_units(self):
+        for index, bad in [(1, "999.0.0.0"), (3, "-oProxyCommand=x"), (5, "/bad\nExecStart=x"),
+                           (7, "relative"), (7, str(self.home / "a;echo"))]:
+            args = self.args.copy()
+            args[index] = bad
+            self.assertNotEqual(self.create(*args).returncode, 0)
+        self.assertNotEqual(self.create(*self.args[:-2]).returncode, 0)
+        self.target.mkdir(parents=True)
+        (self.target / ".keep").touch()
+        self.assertNotEqual(self.create(*self.args).returncode, 0)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(list(self.units.glob("*.service")))
+
+    def test_disenable_refuses_a_leftover_startup_link(self):
+        unit = self.units / "sshfs-remote-eda-lab-projects.service"
+        link = self.units / "default.target.wants" / unit.name
+        link.parent.mkdir(parents=True)
+        link.symlink_to(unit)
+        result = self.create(*self.args, "--disenable")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(unit.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(self.log.exists())
+
+    def test_systemctl_error_is_reported(self):
+        result = self.create(*self.args, rc=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("systemctl", result.stderr)
+        self.assertIn("systemctl --user enable sshfs-remote-eda-lab-projects.service", result.stderr)

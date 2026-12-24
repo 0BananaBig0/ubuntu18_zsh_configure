@@ -1,3 +1,10 @@
+typeset -g _eda_unit_helper="${${(%):-%x}:A:h}/sshfs_create.py"
+
+sshfs-create() {
+    emulate -L zsh
+    python3 "$_eda_unit_helper" create "$@"
+}
+
 # Populate the caller's local mount map without traversing offline paths.
 _eda_read_mounts() {
     emulate -L zsh
@@ -6,7 +13,7 @@ _eda_read_mounts() {
     table=$(findmnt -rn -o FSTYPE,SOURCE,TARGET) || return 1
     for line in "${(@f)table}"; do
         read -r fs src target <<< "$line"
-        [[ $target == "$HOME/remote_eda/"* ]] || continue
+        [[ -n $target && -n ${expected[$target]} ]] || continue
         if (( ${+mounted[$target]} )); then
             mounted[$target]=stacked
         else
@@ -18,17 +25,25 @@ _eda_read_mounts() {
 
 _eda_control() {
     emulate -L zsh
-    local action=$1 host=192.168.6.20 target name unit
-    local -a names units
-    local -A expected mounted
+    local action=$1 host target name unit source_spec records
+    local -a targets units pending
+    local -A expected mounted services startup online
     local -i failed=0
-    names=(lianghuaxiao test/bak test/test_cases test/workspaces)
-    local -A startup
     local files line state preset suffix=""
+
+    records=$(python3 "$_eda_unit_helper" list) || return 1
+    if [[ -z $records ]]; then
+        print -u2 "No SSHFS EDA services found"
+        return 1
+    fi
+    for line in "${(@f)records}"; do
+        read -r unit source_spec target <<< "$line"
+        targets+=("$target")
+        units+=("$unit")
+        services[$target]=$unit
+        expected[$target]=$source_spec
+    done
     if [[ $action == enable || $action == disable || $action == status ]]; then
-        for name in $names; do
-            units+=("sshfs-remote-eda-${name//\//-}.service")
-        done
         if [[ $action != status ]]; then
             systemctl --user "$action" "${units[@]}"
             return $?
@@ -42,43 +57,43 @@ _eda_control() {
             failed=1
         fi
     fi
-    expected=(
-        lianghuaxiao "lianghuaxiao@${host}:/data/workspaces/lianghuaxiao"
-        test/bak "test@${host}:/data/bak"
-        test/test_cases "test@${host}:/data/test_cases"
-        test/workspaces "test@${host}:/data/workspaces/test"
-    )
 
     if [[ $action != off ]]; then
-        if timeout 4 ssh-keyscan -T 3 "$host" >/dev/null 2>&1; then
-            print -r -- "$host SSH online"
-        else
-            print -r -- "$host SSH offline"
-            [[ $action == on ]] && return 1
-            failed=1
-        fi
+        for target in $targets; do
+            host=${${expected[$target]#*@}%%:*}
+            (( ${+online[$host]} )) && continue
+            if timeout 4 ssh-keyscan -T 3 "$host" >/dev/null 2>&1; then
+                print -r -- "$host SSH online"
+                online[$host]=1
+            else
+                print -r -- "$host SSH offline"
+                online[$host]=0
+                failed=1
+            fi
+        done
     fi
 
     _eda_read_mounts || return 1
     if [[ $action == on ]]; then
-        for name in $names; do
-            target=$HOME/remote_eda/$name
+        for target in $targets; do
+            host=${${expected[$target]#*@}%%:*}
+            [[ $online[$host] == 1 ]] || continue
             if [[ -z ${mounted[$target]} ]]; then
-                units+=("sshfs-remote-eda-${name//\//-}.service")
-            elif [[ $mounted[$target] != "fuse.sshfs $expected[$name]" ]]; then
-                print -u2 -r -- "$name has an unexpected mount, cancelling startup"
+                pending+=("$services[$target]")
+            elif [[ $mounted[$target] != "fuse.sshfs $expected[$target]" ]]; then
+                print -u2 -r -- "$target has an unexpected mount, cancelling startup"
                 return 1
             fi
         done
-        if (( $#units )); then
-            systemctl --user start "${units[@]}" || failed=1
+        if (( $#pending )); then
+            systemctl --user start "${pending[@]}" || failed=1
             _eda_read_mounts || return 1
         fi
     fi
 
-    for name in $names; do
-        target=$HOME/remote_eda/$name
-        unit="sshfs-remote-eda-${name//\//-}.service"
+    for target in $targets; do
+        name=${target#"$HOME/remote_eda/"}
+        unit=$services[$target]
         if [[ $action == status ]]; then
             suffix=" (startup ${startup[$unit]:-unknown})"
             [[ -n ${startup[$unit]} ]] || failed=1
@@ -89,7 +104,7 @@ _eda_control() {
                 failed=1
                 continue
             fi
-        elif [[ $mounted[$target] != "fuse.sshfs $expected[$name]" ]]; then
+        elif [[ $mounted[$target] != "fuse.sshfs $expected[$target]" ]]; then
             print -u2 -r -- "$name has an unexpected mount, skipping$suffix"
             failed=1
             continue
