@@ -103,7 +103,7 @@ class PluginTests(ZshTestCase):
                     if failure:
                         (helpers / "failed.zsh").write_text("return 1\n")
                     result = subprocess.run(
-                        ["zsh", "-fc", 'source "$1" || exit 1; whence -w configure update_codex_skills eda-on eda-off eda-status',
+                        ["zsh", "-fc", 'source "$1" || exit 1; whence -w configure update_codex_skills eda-on eda-off eda-status eda-enable eda-disable',
                          "plugin-test", str(root / PLUGIN.name)], cwd=root, capture_output=True,
                         env={"HOME": scratch, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"},
                         text=True, timeout=5)

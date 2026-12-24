@@ -11,12 +11,19 @@ fuse.sshfs test@192.168.6.20:/data/workspaces/test /home/banana/remote_eda/test/
 
 
 class EdaTests(unittest.TestCase):
-    def run_helper(self, action, mounts="", online=True, busy=False, before=""):
+    def run_helper(self, action, mounts="", online=True, busy=False, before="", unit_files="", rc=0):
         self.assertTrue(HELPER.exists(), "missing EDA commands")
         result = subprocess.run(["zsh", "-fc", """
             exec 3>&2
             timeout() { print -u3 probe; return "$probe_rc" }
-            systemctl() { started=yes; print -u2 -- "$@" }
+            systemctl() {
+                started=yes
+                print -u2 -- "$@"
+                [[ $2 == list-unit-files ]] && print -r -- "$unit_files"
+                return "$mock_rc"
+            }
+            unit_files=$7
+            mock_rc=$8
             findmnt() {
                 if [[ $action_name == eda-on && $started == no ]]; then
                     print -r -- "$before"
@@ -34,7 +41,7 @@ class EdaTests(unittest.TestCase):
             source "$1" || exit 1
             "$5"
         """, "test", str(HELPER), mounts,
-            str(int(not online)), str(int(busy)), action, before],
+            str(int(not online)), str(int(busy)), action, before, unit_files, str(rc)],
             env={"HOME": "/home/banana", "PATH": "/nonexistent"},
             executable="/usr/bin/zsh", capture_output=True, text=True, timeout=3)
         return result
@@ -87,3 +94,29 @@ class EdaTests(unittest.TestCase):
         result = self.run_helper("eda-on", MOUNTS, before=MOUNTS)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("--user start", result.stderr)
+
+    def test_startup_changes_only_the_four_units_without_network(self):
+        for action in ("enable", "disable"):
+            with self.subTest(action=action):
+                result = self.run_helper("eda-" + action, MOUNTS, online=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.split(), [
+                    "--user", action, "sshfs-remote-eda-lianghuaxiao.service",
+                    "sshfs-remote-eda-test-bak.service", "sshfs-remote-eda-test-test_cases.service",
+                    "sshfs-remote-eda-test-workspaces.service"])
+                self.assertEqual(self.run_helper("eda-" + action, rc=5).returncode, 5)
+
+    def test_status_matches_startup_by_unit_even_when_offline(self):
+        files = """sshfs-remote-eda-test-workspaces.service disabled enabled
+sshfs-remote-eda-lianghuaxiao.service enabled disabled
+sshfs-remote-eda-test-bak.service masked enabled"""
+        result = self.run_helper("eda-status", MOUNTS, online=False, unit_files=files)
+        self.assertIn("lianghuaxiao mounted (startup enabled)", result.stdout)
+        self.assertIn("test/bak mounted (startup masked)", result.stdout)
+        self.assertIn("test/test_cases mounted (startup unknown)", result.stdout)
+        self.assertIn("test/workspaces mounted (startup disabled)", result.stdout)
+
+    def test_status_preserves_mount_info_when_systemctl_fails(self):
+        result = self.run_helper("eda-status", MOUNTS, rc=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count("mounted (startup unknown)"), 4)

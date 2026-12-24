@@ -23,6 +23,25 @@ _eda_control() {
     local -A expected mounted
     local -i failed=0
     names=(lianghuaxiao test/bak test/test_cases test/workspaces)
+    local -A startup
+    local files line state preset suffix=""
+    if [[ $action == enable || $action == disable || $action == status ]]; then
+        for name in $names; do
+            units+=("sshfs-remote-eda-${name//\//-}.service")
+        done
+        if [[ $action != status ]]; then
+            systemctl --user "$action" "${units[@]}"
+            return $?
+        fi
+        if files=$(systemctl --user list-unit-files --no-legend --no-pager "${units[@]}"); then
+            for line in "${(@f)files}"; do
+                read -r unit state preset <<< "$line"
+                [[ -n $unit ]] && startup[$unit]=$state
+            done
+        else
+            failed=1
+        fi
+    fi
     expected=(
         lianghuaxiao "lianghuaxiao@${host}:/data/workspaces/lianghuaxiao"
         test/bak "test@${host}:/data/bak"
@@ -60,14 +79,18 @@ _eda_control() {
     for name in $names; do
         target=$HOME/remote_eda/$name
         unit="sshfs-remote-eda-${name//\//-}.service"
+        if [[ $action == status ]]; then
+            suffix=" (startup ${startup[$unit]:-unknown})"
+            [[ -n ${startup[$unit]} ]] || failed=1
+        fi
         if [[ -z ${mounted[$target]} ]]; then
             if [[ $action != off ]]; then
-                print -r -- "$name unmounted"
+                print -r -- "$name unmounted$suffix"
                 failed=1
                 continue
             fi
         elif [[ $mounted[$target] != "fuse.sshfs $expected[$name]" ]]; then
-            print -u2 -r -- "$name has an unexpected mount, skipping"
+            print -u2 -r -- "$name has an unexpected mount, skipping$suffix"
             failed=1
             continue
         elif [[ $action == off ]]; then
@@ -77,7 +100,7 @@ _eda_control() {
                 continue
             fi
         else
-            print -r -- "$name mounted"
+            print -r -- "$name mounted$suffix"
             continue
         fi
         systemctl --user stop "$unit" || failed=1
@@ -88,3 +111,5 @@ _eda_control() {
 eda-on()     { _eda_control on }
 eda-off()    { _eda_control off }
 eda-status() { _eda_control status }
+eda-enable()  { _eda_control enable }
+eda-disable() { _eda_control disable }
