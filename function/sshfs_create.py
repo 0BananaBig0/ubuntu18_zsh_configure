@@ -1,0 +1,132 @@
+"""Create and read the SSHFS user units managed by the EDA Zsh commands."""
+import argparse
+from ipaddress import IPv4Address
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+HOME = Path.home()
+UNITS = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "systemd/user"
+PREFIX = "sshfs-remote-eda-"
+
+
+def absolute(value):
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]*", value) or ".." in value.split("/") or "//" in value:
+        raise ValueError(f"expected a simple absolute path without '..': {value!r}")
+    return Path(value)
+
+
+def mapping(user, ip, remote, local):
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]*", user):
+        raise ValueError(f"invalid SSH username: {user!r}")
+    target = absolute(local)
+    if target == Path("/") or target == HOME:
+        raise ValueError("refusing to mount over / or your home directory")
+    return f"{user}@{IPv4Address(ip)}:{absolute(remote)}", target
+
+
+def overlaps(a, b):
+    return a == b or a in b.parents or b in a.parents
+
+
+def discover():
+    # Read only the literal sshfs command format used by these units. Never eval it.
+    targets = {}
+    for file in sorted(UNITS.glob(PREFIX + "*.service")):
+        text = re.sub(r"\\\n\s*", " ", file.read_text())
+        starts = re.findall(r"^ExecStart=(.*)$", text, re.M)
+        if len(starts) != 1 or not re.fullmatch(r"sshfs-remote-eda-[\w.-]+\.service", file.name):
+            raise ValueError(f"invalid service: {file}")
+        args = starts[0].split()
+        if len(args) < 3 or args[0] != "/usr/bin/sshfs":
+            raise ValueError(f"invalid ExecStart in {file}")
+        user, _, location = args[-2].partition("@")
+        ip, _, remote = location.partition(":")
+        source, target = mapping(user, ip, remote, args[-1])
+        if any(overlaps(target, other) for other in targets):
+            raise ValueError(f"conflicting mount in {file}")
+        targets[target] = (file.name, source)
+    return targets
+
+
+def render(source, target, ip):
+    key = absolute(str(HOME / ".ssh/id_ed25519"))
+    return f"""[Unit]
+Description=SSHFS mount to EDA workspace ({source})
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=forking
+ExecCondition=:/usr/bin/awk -v dest={target} '$2 == dest {{ exit 1 }}' /proc/self/mounts
+ExecCondition=/usr/bin/timeout 4 /usr/bin/bash -c 'grep -qm1 "^SSH-" < /dev/tcp/{ip}/22'
+TimeoutStartSec=12
+TimeoutStopSec=8
+ExecStart=/usr/bin/sshfs \\
+  -o BatchMode=yes -o ConnectTimeout=4 -o ConnectionAttempts=1 \\
+  -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \\
+  -o IdentityFile={key} -o allow_other -o follow_symlinks \\
+  -o uid={os.getuid()} -o gid={os.getgid()} \\
+  {source} \\
+  {target}
+
+# eda-off may have already unmounted this path.
+ExecStop=:/usr/bin/bash -c 'rows=$(grep -F " {target} " /proc/self/mounts); [[ -z "$rows" ]] && exit 0; [[ "$rows" == "{source} {target} fuse.sshfs "* && $(echo "$rows" | wc -l) == 1 ]] && exec /usr/bin/fusermount3 -u {target}'
+Restart=no
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def create():
+    parser = argparse.ArgumentParser(prog="sshfs-create", allow_abbrev=False,
+                                     description="Create an SSHFS user service without mounting now.")
+    parser.add_argument("--ip", required=True, type=IPv4Address)
+    parser.add_argument("--user", required=True, help="remote SSH username")
+    for option in ("--remote_path", "--local_path"):
+        parser.add_argument(option, required=True, help="absolute path using A-Z, a-z, 0-9, ./_-")
+    parser.add_argument("--disenable", action="store_true", help="leave automatic startup disabled")
+    args = parser.parse_args(sys.argv[2:])
+    source, target = mapping(args.user, args.ip, args.remote_path, args.local_path)
+    if any(overlaps(target, other) for other in discover()) or overlaps(target, UNITS):
+        raise ValueError(f"conflicting mount path: {target}")
+
+    # Check the kernel table before touching a possibly offline directory.
+    for row in Path("/proc/self/mounts").read_text().splitlines():
+        _, dest, kind, *_ = row.split()
+        mount = Path(dest)
+        if mount == target or target in mount.parents or (kind == "fuse.sshfs" and mount in target.parents):
+            raise ValueError(f"conflicting live mount: {mount}")
+    if any(p.is_symlink() for p in (*reversed(target.parents), target)):
+        raise ValueError(f"symlink in mount path: {target}")
+    if target.exists() and any(target.iterdir()):
+        raise ValueError(f"mount directory is not empty: {target}")
+
+    base = HOME / "remote_eda"
+    label = target.relative_to(base) if base in target.parents else target.relative_to("/")
+    file = UNITS / (PREFIX + "-".join(label.parts) + ".service")
+    content = render(source, target, args.ip)
+    if file.exists() or file.is_symlink():
+        raise ValueError(f"service already exists: {file}")
+    target.mkdir(parents=True, exist_ok=True)
+    UNITS.mkdir(parents=True, exist_ok=True)
+    with file.open("x") as stream:
+        stream.write(content)
+    print(f"Created {file}", flush=True)
+    command = ["daemon-reload"] if args.disenable else ["enable", file.name]
+    subprocess.run(["systemctl", "--user", *command], check=True)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["list"]:
+            for path, (unit, src) in discover().items():
+                print(unit, src, path)
+        else:
+            create()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"SSHFS: {error}")
