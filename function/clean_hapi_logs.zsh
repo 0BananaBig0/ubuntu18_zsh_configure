@@ -24,13 +24,13 @@ function _hapi_enter_log_directory() {
     fi
 }
 
-clean_hapi_logs() (
+function clean_hapi_logs() { (
     emulate -L zsh
     local REPLY
     _hapi_enter_log_directory || return 1
     [[ -n "$REPLY" ]] || return 0
     _hapi_clean_logs_here
-)
+) }
 
 function _hapi_clean_logs_here() {
     emulate -L zsh

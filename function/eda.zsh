@@ -1,12 +1,12 @@
 typeset -g _eda_unit_helper="${${(%):-%x}:A:h}/sshfs_create.py"
 
-sshfs-create() {
+function sshfs-create() {
     emulate -L zsh
     python3 "$_eda_unit_helper" create "$@"
 }
 
 # Populate the caller's local mount map without traversing offline paths.
-_eda_read_mounts() {
+function _eda_read_mounts() {
     emulate -L zsh
     local table line fs src target
     mounted=()
@@ -23,7 +23,7 @@ _eda_read_mounts() {
     return 0
 }
 
-_eda_control() {
+function _eda_control() {
     emulate -L zsh
     local action=$1 host target name unit source_spec records
     local -a targets units pending
@@ -123,8 +123,8 @@ _eda_control() {
     return $failed
 }
 
-eda-on()     { _eda_control on }
-eda-off()    { _eda_control off }
-eda-status() { _eda_control status }
-eda-enable()  { _eda_control enable }
-eda-disable() { _eda_control disable }
+function eda-on()     { _eda_control on }
+function eda-off()    { _eda_control off }
+function eda-status() { _eda_control status }
+function eda-enable()  { _eda_control enable }
+function eda-disable() { _eda_control disable }

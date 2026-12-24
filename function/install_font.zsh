@@ -93,7 +93,7 @@ function _font_verify_files() {
 }
 
 # 安装: 把 ttfs 数组里的字体装到 dest
-_font_install_to() (
+function _font_install_to() { (
     emulate -L zsh
     local dest="$1" keyword="$2" source target
     shift 2
@@ -176,7 +176,7 @@ _font_install_to() (
         fi
     }
     return 0
-)
+) }
 
 # ---------------------------------------------------------------- FantasqueSansMono (nerd-fonts)
 

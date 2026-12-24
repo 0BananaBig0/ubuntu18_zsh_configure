@@ -655,7 +655,7 @@ function _codex_skills_checkout_status() {
     return 0
 }
 
-_codex_skills_bootstrap() (
+function _codex_skills_bootstrap() { (
     emulate -L zsh
     local repo_url=$1 destination=$PWD tmpdir tracked rel parent source filemode
     local -a missing conflicts modes pairs hashes links
@@ -720,7 +720,7 @@ _codex_skills_bootstrap() (
             git checkout-index -z --stdin --prefix="$destination/") || return 1
     fi
     mv -Tn -- "$tmpdir/.git" .git && [[ ! -e "$tmpdir/.git" ]] || return 1
-)
+) }
 
 function update_codex_skills() {
     emulate -L zsh
@@ -812,13 +812,13 @@ function update_codex_skills() {
     )
 }
 
-status_codex_skills() (
+function status_codex_skills() { (
     emulate -L zsh
     _codex_skills_git_context || return 1
     builtin cd -q -P -- "$CODEX_HOME/skills" || return 1
     _codex_skills_checkout_status || return 1
     git status --untracked-files=normal
-)
+) }
 
 function is_remote_ssh() {
     # 1. 必须存在 SSH_CONNECTION 变量（SSH 会话的标志）
