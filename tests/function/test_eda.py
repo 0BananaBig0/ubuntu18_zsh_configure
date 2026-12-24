@@ -11,20 +11,30 @@ fuse.sshfs test@192.168.6.20:/data/workspaces/test /home/banana/remote_eda/test/
 
 
 class EdaTests(unittest.TestCase):
-    def run_helper(self, action, mounts="", online=True, busy=False):
+    def run_helper(self, action, mounts="", online=True, busy=False, before=""):
         self.assertTrue(HELPER.exists(), "missing EDA commands")
         result = subprocess.run(["zsh", "-fc", """
-            timeout() { print -u2 probe; return "$probe_rc" }
-            systemctl() { print -u2 -- "$@" }
-            findmnt() { print -r -- "$fixture" }
+            exec 3>&2
+            timeout() { print -u3 probe; return "$probe_rc" }
+            systemctl() { started=yes; print -u2 -- "$@" }
+            findmnt() {
+                if [[ $action_name == eda-on && $started == no ]]; then
+                    print -r -- "$before"
+                else
+                    print -r -- "$fixture"
+                fi
+            }
             fusermount3() { print -u2 -- "$@"; return "$busy" }
+            started=no
+            action_name=$5
+            before=$6
             fixture=$2
             probe_rc=$3
             busy=$4
             source "$1" || exit 1
             "$5"
         """, "test", str(HELPER), mounts,
-            str(int(not online)), str(int(busy)), action],
+            str(int(not online)), str(int(busy)), action, before],
             env={"HOME": "/home/banana", "PATH": "/nonexistent"},
             executable="/usr/bin/zsh", capture_output=True, text=True, timeout=3)
         return result
@@ -62,3 +72,18 @@ class EdaTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--user stop", result.stderr)
         self.assertNotIn("probe", result.stderr)
+
+    def test_occupied_target_prevents_start_and_stacked_mount_prevents_stop(self):
+        own = MOUNTS.splitlines()[1]
+        foreign = own.replace("/data/bak", "/other")
+        result = self.run_helper("eda-on", MOUNTS, before=foreign)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("--user start", result.stderr)
+        result = self.run_helper("eda-off", foreign + "\n" + own)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("-u /home/banana/remote_eda/test/bak", result.stderr)
+
+    def test_already_mounted_skips_start(self):
+        result = self.run_helper("eda-on", MOUNTS, before=MOUNTS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--user start", result.stderr)

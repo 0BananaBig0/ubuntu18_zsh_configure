@@ -1,7 +1,24 @@
-# Read the kernel mount table without looking up paths on an offline server.
+# Populate the caller's local mount map without traversing offline paths.
+_eda_read_mounts() {
+    emulate -L zsh
+    local table line fs src target
+    mounted=()
+    table=$(findmnt -rn -o FSTYPE,SOURCE,TARGET) || return 1
+    for line in "${(@f)table}"; do
+        read -r fs src target <<< "$line"
+        [[ $target == "$HOME/remote_eda/"* ]] || continue
+        if (( ${+mounted[$target]} )); then
+            mounted[$target]=stacked
+        else
+            mounted[$target]="$fs $src"
+        fi
+    done
+    return 0
+}
+
 _eda_control() {
     emulate -L zsh
-    local action=$1 host=192.168.6.20 table line fs src target name unit
+    local action=$1 host=192.168.6.20 target name unit
     local -a names units
     local -A expected mounted
     local -i failed=0
@@ -23,24 +40,26 @@ _eda_control() {
         fi
     fi
 
-    for name in $names; do
-        units+=("sshfs-remote-eda-${name//\//-}.service")
-    done
+    _eda_read_mounts || return 1
     if [[ $action == on ]]; then
-        systemctl --user start "${units[@]}" || failed=1
+        for name in $names; do
+            target=$HOME/remote_eda/$name
+            if [[ -z ${mounted[$target]} ]]; then
+                units+=("sshfs-remote-eda-${name//\//-}.service")
+            elif [[ $mounted[$target] != "fuse.sshfs $expected[$name]" ]]; then
+                print -u2 -r -- "$name has an unexpected mount, cancelling startup"
+                return 1
+            fi
+        done
+        if (( $#units )); then
+            systemctl --user start "${units[@]}" || failed=1
+            _eda_read_mounts || return 1
+        fi
     fi
-
-    table=$(findmnt -rn -o FSTYPE,SOURCE,TARGET) || return 1
-    for line in "${(@f)table}"; do
-        read -r fs src target <<< "$line"
-        [[ $target == "$HOME/remote_eda/"* ]] || continue
-        mounted[$target]="$fs $src"
-    done
 
     for name in $names; do
         target=$HOME/remote_eda/$name
-        unit=$units[1]
-        shift units
+        unit="sshfs-remote-eda-${name//\//-}.service"
         if [[ -z ${mounted[$target]} ]]; then
             if [[ $action != off ]]; then
                 print -r -- "$name unmounted"
