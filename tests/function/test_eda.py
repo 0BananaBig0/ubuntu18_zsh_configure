@@ -198,6 +198,8 @@ class CreateTests(unittest.TestCase):
         content = unit.read_text()
         self.assertIn("lab@192.0.2.5:/projects", content)
         self.assertIn(str(self.target), content)
+        start = content.split("ExecStart=", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("-o reconnect", start)
         self.assertIn("ConnectTimeout=4", content)
         self.assertIn("Restart=no", content)
         calls = self.log.read_text().splitlines()

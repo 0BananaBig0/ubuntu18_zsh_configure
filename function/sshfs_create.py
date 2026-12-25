@@ -78,7 +78,7 @@ ExecCondition=/usr/bin/timeout 4 /usr/bin/bash -c 'grep -qm1 "^SSH-" < /dev/tcp/
 TimeoutStartSec=12
 TimeoutStopSec=8
 ExecStart=/usr/bin/sshfs \\
-  -o BatchMode=yes -o ConnectTimeout=4 -o ConnectionAttempts=1 \\
+  -o reconnect -o BatchMode=yes -o ConnectTimeout=4 -o ConnectionAttempts=1 \\
   -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \\
   -o IdentityFile={key} -o allow_other -o follow_symlinks \\
   -o uid={os.getuid()} -o gid={os.getgid()} \\
