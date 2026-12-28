@@ -328,12 +328,16 @@ if [ -d "${BOSIOS}" ]; then
         export NVM_DIR="${BOSIOS}/nvm"
         [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
         [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
-        # 获取所有版本目录，按版本号排序，取最新的
-        for dir in "${NVM_DIR}"/versions/node/*(-/NnOn); do
-            [[ -f "$dir/bin/node" && -x "$dir/bin/node" ]] || continue
-            add_to_multiple_env_vars "$dir"
-            break
-        done
+        # 优先使用 NVM 选中的版本，否则按版本号选择最新的可执行版本
+        if [[ ${NVM_BIN:-} == /*/bin && $NVM_BIN != *:* && -f "$NVM_BIN/node" && -x "$NVM_BIN/node" ]]; then
+            add_to_multiple_env_vars "${NVM_BIN:h}"
+        else
+            for dir in "${NVM_DIR}"/versions/node/*(-/NnOn); do
+                [[ -f "$dir/bin/node" && -x "$dir/bin/node" ]] || continue
+                add_to_multiple_env_vars "$dir"
+                break
+            done
+        fi
     fi
     for OS_PATH in "${BOSIOS}"/*(-/N); do
         add_to_multiple_env_vars "${OS_PATH}"

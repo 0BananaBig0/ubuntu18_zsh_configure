@@ -494,6 +494,25 @@ class PluginTests(ZshTestCase):
             self.assertEqual(self.run_zsh(code, root).splitlines(), [
                 "python3.12", "python3.12 -m pip", "python3.12 -m pip", f"{packages}:previous"])
 
+    def test_node_selection_preserves_nvm_choice_and_skips_broken_selection(self):
+        with tempfile.TemporaryDirectory(prefix="nvm choice ") as scratch:
+            root = Path(scratch)
+            nvm = root / "data/bosios/nvm"
+            versions = nvm / "versions/node"
+            for version in ("v20", "v22"):
+                (versions / version / "bin").mkdir(parents=True)
+                (versions / version / "bin/node").touch(mode=0o755)
+            (nvm / "nvm.sh").write_text(
+                'export NVM_BIN="$NVM_DIR/versions/node/$2/bin"\n'
+                'export PATH="$NVM_BIN:$PATH"\n'
+            )
+            for choice, expected in (("v20", "v20"), ("missing", "v22")):
+                with self.subTest(choice=choice):
+                    output = self.run_zsh('TEST_PREFIX="$1"; setopt extended_glob\n'
+                                          + self.startup_sections(only="# Set env for eda-rocky8\n")
+                                          + '\nwhence -p node', root, choice)
+                    self.assertEqual(output, str(versions / expected / "bin/node"))
+
     def test_node_selection_uses_numeric_order_and_real_installation_path(self):
         with tempfile.TemporaryDirectory(prefix="zinit node ") as scratch:
             root = Path(scratch)
@@ -508,7 +527,7 @@ class PluginTests(ZshTestCase):
                 with self.subTest(preset=preset):
                     output = self.run_zsh('''
                         TEST_PREFIX="$1"; setopt extended_glob
-                        unset NODE_PATH
+                        unset NODE_PATH NVM_BIN
                         [[ -z "$2" ]] || export NODE_PATH="$2"
                     ''' + self.startup_sections(only="# Set env for eda-rocky8\n") + '''
                         whence -p node
@@ -608,7 +627,7 @@ class PluginTests(ZshTestCase):
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(target, target_is_directory=True)
             output = self.run_zsh(
-                'TEST_PREFIX="$1"; setopt extended_glob\n' + self.startup_sections()
+                'TEST_PREFIX="$1"; unset NVM_BIN; setopt extended_glob\n' + self.startup_sections()
                 + '\nprint -r -- "$PATH"', root,
             )
             entries = output.split(":")
