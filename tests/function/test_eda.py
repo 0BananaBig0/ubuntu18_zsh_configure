@@ -150,10 +150,41 @@ sshfs-remote-eda-test-bak.service masked enabled"""
                 if action == "eda-off":
                     self.assertIn("-u /tmp/lab", result.stderr)
 
+    def test_options_around_quoted_mount_operands(self):
+        unit = self.units / "sshfs-remote-eda-test-bak.service"
+        unit.write_text('[Service]\nExecStart=/usr/bin/sshfs -f "test@192.168.6.20:/data/bak" '
+                        '"%h/remote_eda/test/bak" -o reconnect,IdentityFile=%h/.ssh/key -p 2222\n')
+        files = "\n".join(f"{f.name} enabled enabled" for f in self.units.glob("*.service"))
+        result = self.run_helper("eda-status", MOUNTS, unit_files=files)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("test/bak mounted", result.stdout)
+
+    def test_attached_sshfs_option_values(self):
+        unit = self.units / "sshfs-remote-eda-test-bak.service"
+        unit.write_text(unit.read_text().replace("sshfs ", "sshfs -f -p2222 -oIdentityFile=%h/.ssh/key "))
+        result = self.run_helper("eda-enable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_misplaced_or_ambiguous_start_cannot_unmount(self):
         unit = self.units / "sshfs-remote-eda-test-bak.service"
         start = "ExecStart=/usr/bin/sshfs test@192.168.6.20:/data/bak /home/banana/remote_eda/test/bak"
-        for content in ("[Unit]\n" + start, "[Service]\n" + start + "\n  ExecStart = /bin/false"):
+        for content in (
+            "[Unit]\n" + start,
+            "[Service]\n" + start + "\n  ExecStart = /bin/false",
+            "[Service]\n" + start.replace("sshfs ", "sshfs extra "),
+            "[Service]\n" + start.replace("sshfs ", "sshfs -o "),
+            "[Service]\n" + start + " -p",
+            "[Service]\n" + start + " -p -f",
+            "[Service]\n" + start + " -p 65536",
+            "[Service]\n" + start + " -fo IdentityFile=%h/.ssh/key",
+            "[Service]\n" + start + " -fp 2222",
+            "[Service]\n" + start + " -CfoIdentityFile=%h/.ssh/key",
+            "[Service]\n" + start + " -sfp2222",
+            "[Service]\n" + start + " -o ''",
+            "[Service]\n" + start + " -o $EXTRA",
+            "[Service]\n" + start.replace("sshfs ", 'ssh"fs" '),
+            "[Service]\n" + start.replace('/test/bak', '/test/"bak"'),
+        ):
             with self.subTest(content=content):
                 unit.write_text(content)
                 result = self.run_helper("eda-off", MOUNTS)

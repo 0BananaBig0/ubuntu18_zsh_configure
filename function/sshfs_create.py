@@ -1,9 +1,11 @@
 """Create and read the SSHFS user units managed by the EDA Zsh commands."""
 import argparse
+import getopt
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -32,6 +34,35 @@ def overlaps(a, b):
     return a == b or a in b.parents or b in a.parents
 
 
+def service_mapping(command, file):
+    # systemd quotes whole words. Accept only literal values and %h paths.
+    word = r"""[^\s"'\\$]+|"[^"\\$]+"|'[^'\\$]+'"""
+    if not re.fullmatch(fr"(?:{word})(?:\s+(?:{word}))*", command):
+        raise ValueError(f"unsupported ExecStart syntax in {file}")
+    args = shlex.split(command)
+    if args[0] != "/usr/bin/sshfs":
+        raise ValueError(f"invalid ExecStart in {file}")
+    # sshfs can treat the value after -fo or -fp as a mount point.
+    switches = "Cdfs"
+    if any(re.match(f"-[{switches}]+[op]", arg) for arg in args[1:]):
+        raise ValueError(f"keep -o and -p separate from other sshfs flags in {file}")
+    try:
+        options, operands = getopt.gnu_getopt(args[1:], switches + "o:p:")
+    except getopt.GetoptError as error:
+        raise ValueError(f"invalid sshfs option in {file}: {error}") from error
+    for flag, value in options:
+        if flag == "-o" and (not value.strip() or value.startswith("-")):
+            raise ValueError(f"invalid sshfs option value in {file}")
+        if flag == "-p" and (not re.fullmatch("[0-9]+", value) or not 1 <= int(value) <= 65535):
+            raise ValueError(f"invalid sshfs port in {file}")
+    if len(operands) != 2:
+        raise ValueError(f"expected sshfs source and mount point in {file}")
+    source, local = (arg.replace("%h", str(HOME)) for arg in operands)
+    user, _, location = source.partition("@")
+    ip, _, remote = location.partition(":")
+    return mapping(user, ip, remote, local)
+
+
 def discover():
     # Read only the literal sshfs command format used by these units. Never eval it.
     targets = {}
@@ -51,12 +82,7 @@ def discover():
                 starts.append(value.strip())
         if len(starts) != 1 or not re.fullmatch(r"sshfs-remote-eda-[\w.-]+\.service", file.name):
             raise ValueError(f"invalid service: {file}")
-        args = starts[0].split()
-        if len(args) < 3 or args[0] != "/usr/bin/sshfs":
-            raise ValueError(f"invalid ExecStart in {file}")
-        user, _, location = args[-2].partition("@")
-        ip, _, remote = location.partition(":")
-        source, target = mapping(user, ip, remote, args[-1])
+        source, target = service_mapping(starts[0], file)
         if target in targets or target in ancestors or any(p in targets for p in target.parents):
             raise ValueError(f"conflicting mount in {file}")
         ancestors.update(target.parents)

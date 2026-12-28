@@ -455,6 +455,18 @@ class PluginTests(ZshTestCase):
                     output = self.run_zsh(code, root, shared, salt).splitlines()
                     self.assertEqual(output, [shared or "unset", salt or mentor, mentor, mentor, synopsys])
 
+    def test_synopsys_bins_reject_path_separators_and_load_once(self):
+        section = self.startup_sections(only="# Synopsys settings\n")
+        with tempfile.TemporaryDirectory(prefix="synopsys paths ") as scratch:
+            root = Path(scratch)
+            base = root / "EDA/Synopsys"
+            valid = base / "vendor/tool/bin"
+            valid.mkdir(parents=True)
+            (base / "vendor:other/tool/bin").mkdir(parents=True)
+            code = 'TEST_PREFIX="$1"; setopt extended_glob; PATH=/usr/bin\n'
+            code += section + section + '\nprint -r -- "$PATH"'
+            self.assertEqual(self.run_zsh(code, root), f"{valid}:/usr/bin")
+
     def test_verdi_library_path_is_optional_and_added_once(self):
         section = self.startup_sections(only="# Synopsys settings\n")
         with tempfile.TemporaryDirectory() as scratch:

@@ -293,7 +293,7 @@ if [[ -d /EDA/Synopsys ]]; then
         alias load_syn="$SCL_HOME/linux64/bin/lmgrd -c $SNPSLMD_LICENSE_FILE -l /tmp/syn.debug.log"
     fi
     for dir in "$Synopsys_Dir"/^(*[0-9]*)/^(*[0-9]*)/bin(-/N); do
-        [[ -d "$dir" && ":$PATH:" != *":$dir:"* ]] && PATH="$dir:$PATH"
+        add_to_env_var PATH "$dir" || continue
     done
 fi
 

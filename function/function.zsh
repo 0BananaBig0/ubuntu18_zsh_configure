@@ -38,6 +38,12 @@ function add_to_env_var() {
 # 使用示例：
 # add_to_env_var "PATH" "/usr/local/bin" "before"
 # add_to_env_var "LD_LIBRARY_PATH" "/opt/lib" "after"
+
+typeset -ga _ubuntu18_env_subdirs=(
+    PATH bin LIBRARY_PATH lib LD_LIBRARY_PATH lib
+    XDG_DATA_DIRS share C_INCLUDE_PATH include CPLUS_INCLUDE_PATH include
+)
+
 function add_to_multiple_env_vars() {
     local new_path="$1"
     local position="${2:-before}"
@@ -45,8 +51,7 @@ function add_to_multiple_env_vars() {
     [[ "$new_path" != *:* ]] || return 1
     [[ -d "$new_path" ]] || return 0
     local variable subdir
-    for variable subdir in PATH bin LIBRARY_PATH lib LD_LIBRARY_PATH lib \
-                           XDG_DATA_DIRS share C_INCLUDE_PATH include CPLUS_INCLUDE_PATH include; do
+    for variable subdir in "${_ubuntu18_env_subdirs[@]}"; do
         [[ $subdir == include && ( $new_path == /usr || $new_path == /usr/local ) ]] && continue
         [[ -d "$new_path/$subdir" ]] || continue
         add_to_env_var "$variable" "$new_path/$subdir" "$position" || return 1
@@ -63,8 +68,7 @@ function _prepend_package_paths() {
     local -a prefixes=("${(@)argv:#*:*}")
     local -a candidates libraries additions existing
     (( ${#prefixes} )) || return 0
-    for variable subdir in PATH bin LIBRARY_PATH lib LD_LIBRARY_PATH lib \
-                           XDG_DATA_DIRS share C_INCLUDE_PATH include CPLUS_INCLUDE_PATH include; do
+    for variable subdir in "${_ubuntu18_env_subdirs[@]}"; do
         if [[ $subdir != "$previous" ]]; then
             previous=$subdir
             # Expand one glob per prefix in input order. Y1 stops at the first native library per package.
