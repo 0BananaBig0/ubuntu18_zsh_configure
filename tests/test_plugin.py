@@ -584,6 +584,15 @@ class PluginTests(ZshTestCase):
             order = ("a10", "a2", "@scope/a10", "@scope/a2")
             self.assertEqual(result.split(":"), [str(modules / n / "include") for n in order])
 
+    def test_pip_aliases_are_set_once_for_multiple_python_installations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for version in ("3.11", "3.12"):
+                (Path(tmp) / f"home/.local/lib/python{version}/site-packages/pip").mkdir(parents=True)
+            output = self.run_zsh(
+                'TEST_PREFIX="$1"\nalias() { print -rl -- "$@"; builtin alias "$@"; }\n'
+                + self.startup_sections(only="# Alias pip3\n"), tmp)
+            self.assertEqual(output.splitlines(), ["pip=python3 -m pip", "pip3=python3 -m pip"])
+
     def test_populated_startup_sections_keep_tools_without_duplicate_paths(self):
         with tempfile.TemporaryDirectory(prefix="zinit tools ") as scratch:
             root = Path(scratch)

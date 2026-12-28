@@ -1,6 +1,5 @@
 """Create and read the SSHFS user units managed by the EDA Zsh commands."""
 import argparse
-import getopt
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
@@ -42,19 +41,32 @@ def service_mapping(command, file):
     args = shlex.split(command)
     if args[0] != "/usr/bin/sshfs":
         raise ValueError(f"invalid ExecStart in {file}")
-    # sshfs can treat the value after -fo or -fp as a mount point.
-    switches = "Cdfs"
-    if any(re.match(f"-[{switches}]+[op]", arg) for arg in args[1:]):
-        raise ValueError(f"keep -o and -p separate from other sshfs flags in {file}")
-    try:
-        options, operands = getopt.gnu_getopt(args[1:], switches + "o:p:")
-    except getopt.GetoptError as error:
-        raise ValueError(f"invalid sshfs option in {file}: {error}") from error
-    for flag, value in options:
-        if flag == "-o" and (not value.strip() or value.startswith("-")):
-            raise ValueError(f"invalid sshfs option value in {file}")
-        if flag == "-p" and (not re.fullmatch("[0-9]+", value) or not 1 <= int(value) <= 65535):
-            raise ValueError(f"invalid sshfs port in {file}")
+    # Only -o and -p take values. Keep them separate from grouped switches
+    # and allow options after operands regardless of POSIXLY_CORRECT.
+    operands, ports = [], set()
+    words = iter(args[1:])
+    for arg in words:
+        if arg == "--":
+            operands.extend(words)
+            break
+        if not arg.startswith("-"):
+            operands.append(arg)
+        elif arg.startswith("-p"):
+            ports.add((arg[2:] or next(words, "")).lstrip("0"))
+        elif arg.startswith("-o"):
+            value = arg[2:] or next(words, "")
+            if not value.strip() or value.startswith("-"):
+                raise ValueError(f"invalid sshfs option value in {file}")
+            for item in value.split(","):
+                key, _, val = item.partition("=")
+                if key.strip().lower() == "port":
+                    ports.add(val.lstrip("0"))
+        elif not re.fullmatch("-[Cdfs]+", arg):
+            raise ValueError(f"invalid sshfs option in {file}: {arg}")
+    if ports:
+        port = ports.pop()
+        if ports or not re.fullmatch("[0-9]{1,5}", port) or int(port) > 65535:
+            raise ValueError(f"invalid or conflicting sshfs port in {file}")
     if len(operands) != 2:
         raise ValueError(f"expected sshfs source and mount point in {file}")
     source, local = (arg.replace("%h", str(HOME)) for arg in operands)

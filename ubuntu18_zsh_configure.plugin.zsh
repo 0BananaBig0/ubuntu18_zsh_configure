@@ -304,6 +304,7 @@ for dir in "${HOME}"/.local/lib/python3*/site-packages(-/N); do
     if [[ -d $dir/pip ]]; then
         alias pip='python3 -m pip'
         alias pip3='python3 -m pip'
+        break
     fi
 done
 

@@ -25,7 +25,7 @@ class EdaTests(unittest.TestCase):
                 "[Service]\nExecStart=/usr/bin/sshfs -o BatchMode=yes " + chr(92) + "\n  "
                 + source + " " + target + "\n")
 
-    def run_helper(self, action, mounts="", online=True, busy=False, before="", unit_files="", rc=0):
+    def run_helper(self, action, mounts="", online=True, busy=False, before="", unit_files="", rc=0, posix=False):
         self.assertTrue(HELPER.exists(), "missing EDA commands")
         result = subprocess.run(["zsh", "-fc", """
             exec 3>&2
@@ -56,7 +56,8 @@ class EdaTests(unittest.TestCase):
             "$5"
         """, "test", str(HELPER), mounts,
             str(int(not online)), str(int(busy)), action, before, unit_files, str(rc)],
-            env={"HOME": "/home/banana", "PATH": "/usr/bin", "XDG_CONFIG_HOME": str(self.root)},
+            env={"HOME": "/home/banana", "PATH": "/usr/bin", "XDG_CONFIG_HOME": str(self.root),
+                 "POSIXLY_CORRECT": "1" if posix else ""},
             executable="/usr/bin/zsh", capture_output=True, text=True, timeout=3)
         return result
 
@@ -159,6 +160,12 @@ sshfs-remote-eda-test-bak.service masked enabled"""
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("test/bak mounted", result.stdout)
 
+    def test_trailing_port_options_agree_in_posix_mode(self):
+        unit = self.units / "sshfs-remote-eda-test-bak.service"
+        unit.write_text(unit.read_text().rstrip() + " -p2222 -o reconnect,Port=02222\n")
+        result = self.run_helper("eda-enable", posix=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_attached_sshfs_option_values(self):
         unit = self.units / "sshfs-remote-eda-test-bak.service"
         unit.write_text(unit.read_text().replace("sshfs ", "sshfs -f -p2222 -oIdentityFile=%h/.ssh/key "))
@@ -176,6 +183,11 @@ sshfs-remote-eda-test-bak.service masked enabled"""
             "[Service]\n" + start + " -p",
             "[Service]\n" + start + " -p -f",
             "[Service]\n" + start + " -p 65536",
+            "[Service]\n" + start + " -o Port=0",
+            "[Service]\n" + start + " -oport=invalid",
+            "[Service]\n" + start + " -o reconnect,PORT=65536",
+            "[Service]\n" + start + " -p 2222 -oPort=23",
+            "[Service]\n" + start + " -oPort=22,port=23",
             "[Service]\n" + start + " -fo IdentityFile=%h/.ssh/key",
             "[Service]\n" + start + " -fp 2222",
             "[Service]\n" + start + " -CfoIdentityFile=%h/.ssh/key",
