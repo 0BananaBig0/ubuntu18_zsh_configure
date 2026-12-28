@@ -55,7 +55,11 @@ export CLAUDE_CONFIG_DIR="${AGENT_HOMES}/claude"
 # Keep an explicit user setting; otherwise default to the relocated home.
 export CODEBUDDY_CONFIG_DIR="${CODEBUDDY_CONFIG_DIR:-${AGENT_HOMES}/codebuddy}"
 alias install_codex='sh "$HOME/.local/bin/install_codex.sh"'
-alias update_agent_tool='python3 -B "$CODEX_HOME/skills/manage-codex-workflows/scripts/update.py"'
+# Replace a previous alias or function when this plugin is reloaded.
+(( $+aliases[update_agent_tool] )) && unalias update_agent_tool
+function update_agent_tool() {
+    python3 -B "$CODEX_HOME/skills/manage-codex-workflows/scripts/update.py" "$@"
+}
 export HAPI_HOME="${HAPI_HOME:-${AGENT_HOMES}/hapi}"
 export PI_HOME="${AGENT_HOMES}/pi"
 export PI_CODING_AGENT_DIR="${PI_HOME}/agent"              # 叶子目录，值原样使用

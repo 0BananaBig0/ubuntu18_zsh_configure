@@ -44,6 +44,23 @@ class PluginTests(ZshTestCase):
             "/data/", "${TEST_PREFIX}/data/"
         )
 
+    def test_update_agent_tool_replaces_stale_definitions_on_reload(self):
+        with tempfile.TemporaryDirectory(prefix="agent reload ") as home:
+            result = subprocess.run(["zsh", "-fc", """
+                function update_agent_tool() { return 42; }
+                alias update_agent_tool='false'
+                source "$1" || exit 1
+                (( ! $+aliases[update_agent_tool] )) || exit 2
+                python3() { print -rl -- "$@"; return 17; }
+                update_agent_tool "pi-reviewer"
+            """, "plugin-test", str(PLUGIN)], cwd=home, capture_output=True, text=True, timeout=5,
+                env={"HOME": home, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"})
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                "-B", f"{home}/.local/.codex_home/codex/skills/manage-codex-workflows/scripts/update.py",
+                "pi-reviewer",
+            ])
+
     def test_update_agent_tool_forwards_components_and_exit_status(self):
         with tempfile.TemporaryDirectory(prefix="agent tools ") as home:
             result = subprocess.run(["zsh", "-fs", "--", str(PLUGIN)], input="""
