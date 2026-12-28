@@ -18,6 +18,11 @@ fi
 zinit light 0BananaBig0/ubuntu18_zsh_configure
 ```
 
+If you maintain a trusted checkout at `~/ubuntu18_zsh_configure`, replace
+the final line with `zinit light "$HOME/ubuntu18_zsh_configure"`. Keep one
+loader so new shells use your edits. Check `whence -v update_agent_tool`
+in a fresh interactive shell. Preserve any work in the old Zinit clone.
+
 `add_to_env_var` adds existing directories once, preserving the position of any
 entry already present. It accepts `before` (default), `after`, and the existing
 Chinese equivalents. Invalid positions, missing directories and paths containing
