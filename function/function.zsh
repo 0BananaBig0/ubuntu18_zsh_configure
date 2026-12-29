@@ -224,54 +224,54 @@ function _konsole_qt_version() {
     REPLY="${version%Core.so}"
 }
 
-function backup_terminal_config() {
-    local base_dir="${1:-${HOME}/configuration_file}" REPLY
-    _konsole_qt_version "${2:-}"
-    local backup_dir="${base_dir}/terminal_backup_Qt_${REPLY}"
-
-    [[ ! -d "${base_dir}" ]] && { echo "ERROR：${base_dir} does not exist" >&2; return 1 }
-    _ensure_config_dir "${backup_dir}" || return 1
-
-    [[ -f "${HOME}/.config/terminator/config" ]] && {
-        _ensure_config_dir "${backup_dir}/terminator" || return 1
-        cp -af "${HOME}/.config/terminator/config" "${backup_dir}/terminator/" || return 1
-    }
-
-    [[ -f "${HOME}/.config/konsolerc" ]] && {
-        _ensure_config_dir "${backup_dir}/konsole" || return 1
-        cp -af "${HOME}/.config/konsolerc" "${backup_dir}/konsole/" || return 1
-    }
-
-    [[ -d "${HOME}/.local/share/konsole" ]] && {
-        _ensure_config_dir "${backup_dir}/konsole/share-konsole" || return 1
-        cp -af "${HOME}/.local/share/konsole/." "${backup_dir}/konsole/share-konsole/" || return 1
-    }
+# 每行按类型、用户路径、备份路径排列。目录内容与目录本身分开处理。
+function _copy_config_entries() {
+    emulate -L zsh
+    local action="$1" root="$2" kind live saved src dest
+    shift 2
+    for kind live saved in "$@"; do
+        if [[ $action == backup ]]; then
+            src="$HOME/$live"
+            dest="$root/$saved"
+        else
+            src="$root/$saved"
+            dest="$HOME/$live"
+        fi
+        if [[ $kind == file ]]; then
+            [[ -f $src ]] || continue
+        else
+            [[ -d $src ]] || continue
+        fi
+        if [[ $kind == contents ]]; then
+            _ensure_config_dir "$dest" || return 1
+            cp -af -- "$src/." "$dest/" || return 1
+        else
+            _ensure_config_dir "${dest:h}" || return 1
+            cp -aTf -- "$src" "$dest" || return 1
+        fi
+    done
     return 0
 }
 
-function restore_terminal_config() {
-    local base_dir="${1:-${HOME}/configuration_file}" REPLY
-    _konsole_qt_version "${2:-}"
+function _terminal_config() {
+    local action="$1" base_dir="${2:-${HOME}/configuration_file}" REPLY
+    _konsole_qt_version "${3:-}"
     local backup_dir="${base_dir}/terminal_backup_Qt_${REPLY}"
-
-    [[ ! -d "${backup_dir}" ]] && { echo "ERROR：${backup_dir} does not exist" >&2; return 1 }
-
-    [[ -f "${backup_dir}/terminator/config" ]] && {
-        _ensure_config_dir "${HOME}/.config/terminator" || return 1
-        cp -af "${backup_dir}/terminator/config" "${HOME}/.config/terminator/" || return 1
-    }
-
-    [[ -f "${backup_dir}/konsole/konsolerc" ]] && {
-        _ensure_config_dir "${HOME}/.config" || return 1
-        cp -af "${backup_dir}/konsole/konsolerc" "${HOME}/.config/" || return 1
-    }
-
-    [[ -d "${backup_dir}/konsole/share-konsole" ]] && {
-        _ensure_config_dir "${HOME}/.local/share/konsole" || return 1
-        cp -af "${backup_dir}/konsole/share-konsole/." "${HOME}/.local/share/konsole/" || return 1
-    }
-    return 0
+    if [[ $action == backup ]]; then
+        [[ -d $base_dir ]] || { echo "ERROR：${base_dir} does not exist" >&2; return 1 }
+        _ensure_config_dir "$backup_dir" || return 1
+    elif [[ ! -d $backup_dir ]]; then
+        echo "ERROR：${backup_dir} does not exist" >&2
+        return 1
+    fi
+    _copy_config_entries "$action" "$backup_dir" \
+        file     .config/terminator/config terminator/config \
+        file     .config/konsolerc         konsole/konsolerc \
+        contents .local/share/konsole      konsole/share-konsole
 }
+
+function backup_terminal_config()  { _terminal_config backup "$@" }
+function restore_terminal_config() { _terminal_config restore "$@" }
 
 # 提取 java -version 中的版本字符串，保留更新号和构建后缀
 function _java_version_string() {
@@ -463,6 +463,18 @@ function _ensure_config_dir() {
     [[ -d "$1" ]] || command mkdir -p -- "$1"
 }
 
+function _linux_config_files() {
+    _copy_config_entries "$1" "$2" \
+        file .vim/vimrc                              vim/vimrc \
+        dir  .vim/.c_cpp                             vim/.c_cpp \
+        file .zshrc                                  shell/.zshrc \
+        file .oh-my-zsh/custom/ys_modified.zsh-theme shell/ys_modified.zsh-theme \
+        file .config/nvim/init.vim                   vim/init.vim \
+        file .tessent_startup                        others/.tessent_startup \
+        file .config/fontconfig/fonts.conf           linux/fonts.conf \
+        file .config/gtk-3.0/settings.ini            linux/gtk-3.0/settings.ini
+}
+
 function backup_linux_config() {
     local dest_dir="${1:-${HOME}/configuration_file}"
 
@@ -472,15 +484,7 @@ function backup_linux_config() {
         _ensure_config_dir "${dest_dir}/vim" || return 1
         _write_config "${HOME}/.vim/coc-settings.json" "${dest_dir}/vim/coc-settings.json" "" _coc_settings "" || return 1
     }
-    [[ -f "${HOME}/.vim/vimrc" ]] && { _ensure_config_dir "${dest_dir}/vim" || return 1; cp -aTf "${HOME}/.vim/vimrc" "${dest_dir}/vim/vimrc" || return 1; }
-    [[ -d "${HOME}/.vim/.c_cpp" ]] && { _ensure_config_dir "${dest_dir}/vim" || return 1; cp -af "${HOME}/.vim/.c_cpp" "${dest_dir}/vim/" || return 1; }
-    [[ -f "${HOME}/.zshrc" ]] && { _ensure_config_dir "${dest_dir}/shell" || return 1; cp -af "${HOME}/.zshrc" "${dest_dir}/shell/" || return 1; }
-    [[ -f "${HOME}/.oh-my-zsh/custom/ys_modified.zsh-theme" ]] && { _ensure_config_dir "${dest_dir}/shell" || return 1; cp -af "${HOME}/.oh-my-zsh/custom/ys_modified.zsh-theme" "${dest_dir}/shell/" || return 1; }
-    [[ -f "${HOME}/.config/nvim/init.vim" ]] && { _ensure_config_dir "${dest_dir}/vim" || return 1; cp -af "${HOME}/.config/nvim/init.vim" "${dest_dir}/vim/" || return 1; }
-    [[ -f "${HOME}/.tessent_startup" ]] && { _ensure_config_dir "${dest_dir}/others" || return 1; cp -af "${HOME}/.tessent_startup" "${dest_dir}/others/" || return 1; }
-    [[ -f "${HOME}/.config/fontconfig/fonts.conf" ]] && { _ensure_config_dir "${dest_dir}/linux" || return 1; cp -af "${HOME}/.config/fontconfig/fonts.conf" "${dest_dir}/linux/" || return 1; }
-    [[ -f "${HOME}/.config/gtk-3.0/settings.ini" ]] && { _ensure_config_dir "${dest_dir}/linux/gtk-3.0" || return 1; cp -af "${HOME}/.config/gtk-3.0/settings.ini" "${dest_dir}/linux/gtk-3.0/" || return 1; }
-    return 0
+    _linux_config_files backup "$dest_dir"
 }
 
 # 优先检查标准 GCC 布局，非标准安装保留原来的 find 回退
@@ -546,30 +550,7 @@ function restore_linux_config() {
         _write_config "$src_file" "$target_file" 644 _coc_settings "$jdk_home" || return 1
     }
 
-    [[ -f "${src_dir}/vim/vimrc" ]] && { _ensure_config_dir "${HOME}/.vim" || return 1; cp -aTf "${src_dir}/vim/vimrc" "${HOME}/.vim/vimrc" || return 1; }
-    [[ -d "${src_dir}/vim/.c_cpp" ]] && {
-        _ensure_config_dir "${HOME}/.vim" || return 1
-        cp -af "${src_dir}/vim/.c_cpp" "${HOME}/.vim/" || return 1
-    }
-    [[ -f "${src_dir}/shell/.zshrc" ]] && { cp -af "${src_dir}/shell/.zshrc" "${HOME}/" || return 1; }
-    [[ -f "${src_dir}/shell/ys_modified.zsh-theme" ]] && {
-        _ensure_config_dir "${HOME}/.oh-my-zsh/custom" || return 1
-        cp -af "${src_dir}/shell/ys_modified.zsh-theme" "${HOME}/.oh-my-zsh/custom/" || return 1
-    }
-    [[ -f "${src_dir}/vim/init.vim" ]] && {
-        _ensure_config_dir "${HOME}/.config/nvim" || return 1
-        cp -af "${src_dir}/vim/init.vim" "${HOME}/.config/nvim/" || return 1
-    }
-    [[ -f "${src_dir}/others/.tessent_startup" ]] && { cp -af "${src_dir}/others/.tessent_startup" "${HOME}/" || return 1; }
-    [[ -f "${src_dir}/linux/fonts.conf" ]] && {
-        _ensure_config_dir "${HOME}/.config/fontconfig" || return 1
-        cp -af "${src_dir}/linux/fonts.conf" "${HOME}/.config/fontconfig/" || return 1
-    }
-    [[ -f "${src_dir}/linux/gtk-3.0/settings.ini" ]] && {
-        _ensure_config_dir "${HOME}/.config/gtk-3.0" || return 1
-        cp -af "${src_dir}/linux/gtk-3.0/settings.ini" "${HOME}/.config/gtk-3.0/" || return 1
-    }
-    return 0
+    _linux_config_files restore "$src_dir"
 }
 
 function ensure_dracula_konsole() {

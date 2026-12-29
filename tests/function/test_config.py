@@ -88,6 +88,25 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(original.read_text(), "set number\n")
         self.assertEqual(original.stat().st_mode & 0o777, 0o640)
 
+    def test_plain_config_round_trip_in_both_directions(self):
+        entries = {
+            ".vim/.c_cpp/.clangd": "vim/.c_cpp/.clangd",
+            ".zshrc": "shell/.zshrc",
+            ".oh-my-zsh/custom/ys_modified.zsh-theme": "shell/ys_modified.zsh-theme",
+            ".config/nvim/init.vim": "vim/init.vim",
+            ".tessent_startup": "others/.tessent_startup",
+            ".config/terminator/config": "terminal_backup_Qt_6/terminator/config",
+        }
+        for live in entries:
+            self.write(self.home / live, live)
+        self.run_zsh('backup_linux_config "$1" && backup_terminal_config "$1" 6', self.backup)
+        for live, saved in entries.items():
+            self.assertEqual((self.backup / saved).read_text(), live)
+            (self.home / live).unlink()
+        self.run_zsh('restore_linux_config "$1" && restore_terminal_config "$1" 6', self.backup)
+        for live in entries:
+            self.assertEqual((self.home / live).read_text(), live)
+
     def test_existing_config_directories_need_no_mkdir(self):
         self.write(self.root / "bin/mkdir", "#!/bin/sh\necho unexpected mkdir >&2\nexit 1\n").chmod(0o755)
         for operation in ("backup", "restore"):
