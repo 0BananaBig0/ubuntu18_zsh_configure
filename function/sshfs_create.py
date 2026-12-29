@@ -63,16 +63,15 @@ def service_mapping(command, file):
                     ports.add(val.lstrip("0"))
         elif not re.fullmatch("-[Cdfs]+", arg):
             raise ValueError(f"invalid sshfs option in {file}: {arg}")
-    if ports:
-        port = ports.pop()
-        if ports or not re.fullmatch("[0-9]{1,5}", port) or int(port) > 65535:
-            raise ValueError(f"invalid or conflicting sshfs port in {file}")
+    port = ports.pop() if ports else "22"
+    if ports or not re.fullmatch("[0-9]{1,5}", port) or int(port) > 65535:
+        raise ValueError(f"invalid or conflicting sshfs port in {file}")
     if len(operands) != 2:
         raise ValueError(f"expected sshfs source and mount point in {file}")
     source, local = (arg.replace("%h", str(HOME)) for arg in operands)
     user, _, location = source.partition("@")
     ip, _, remote = location.partition(":")
-    return mapping(user, ip, remote, local)
+    return (*mapping(user, ip, remote, local), port)
 
 
 def discover():
@@ -94,11 +93,11 @@ def discover():
                 starts.append(value.strip())
         if len(starts) != 1 or not re.fullmatch(r"sshfs-remote-eda-[\w.-]+\.service", file.name):
             raise ValueError(f"invalid service: {file}")
-        source, target = service_mapping(starts[0], file)
+        source, target, port = service_mapping(starts[0], file)
         if target in targets or target in ancestors or any(p in targets for p in target.parents):
             raise ValueError(f"conflicting mount in {file}")
         ancestors.update(target.parents)
-        targets[target] = (file.name, source)
+        targets[target] = (file.name, source, port)
     return targets
 
 
@@ -179,9 +178,13 @@ def create():
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["list"]:
-            for path, (unit, src) in discover().items():
-                print(unit, src, path)
+        if sys.argv[1:] in (["list"], ["list", "--ports"]):
+            for path, (unit, src, port) in discover().items():
+                # Existing shells read the rest of the line as the mount path.
+                if sys.argv[-1] == "--ports":
+                    print(unit, src, path, port)
+                else:
+                    print(unit, src, path)
         else:
             create()
     except (OSError, ValueError) as error:

@@ -25,23 +25,24 @@ function _eda_read_mounts() {
 
 function _eda_control() {
     emulate -L zsh
-    local action=$1 host target name unit source_spec records
+    local action=$1 endpoint port target name unit source_spec records
     local -a targets units pending
-    local -A expected mounted services startup online
+    local -A expected mounted services startup endpoints online
     local -i failed=0
     local files line state preset suffix=""
 
-    records=$(python3 "$_eda_unit_helper" list) || return 1
+    records=$(python3 "$_eda_unit_helper" list --ports) || return 1
     if [[ -z $records ]]; then
         print -u2 "No SSHFS EDA services found"
         return 1
     fi
     for line in "${(@f)records}"; do
-        read -r unit source_spec target <<< "$line"
+        read -r unit source_spec target port <<< "$line"
         targets+=("$target")
         units+=("$unit")
         services[$target]=$unit
         expected[$target]=$source_spec
+        endpoints[$target]=${${source_spec#*@}%%:*}:$port
     done
     if [[ $action == enable || $action == disable || $action == status ]]; then
         if [[ $action != status ]]; then
@@ -60,14 +61,14 @@ function _eda_control() {
 
     if [[ $action != off ]]; then
         for target in $targets; do
-            host=${${expected[$target]#*@}%%:*}
-            (( ${+online[$host]} )) && continue
-            if timeout 4 ssh-keyscan -T 3 "$host" >/dev/null 2>&1; then
-                print -r -- "$host SSH online"
-                online[$host]=1
+            endpoint=$endpoints[$target]
+            (( ${+online[$endpoint]} )) && continue
+            if timeout 4 ssh-keyscan -T 3 -p "${endpoint##*:}" "${endpoint%:*}" >/dev/null 2>&1; then
+                print -r -- "${endpoint%:22} SSH online"
+                online[$endpoint]=1
             else
-                print -r -- "$host SSH offline"
-                online[$host]=0
+                print -r -- "${endpoint%:22} SSH offline"
+                online[$endpoint]=0
                 failed=1
             fi
         done
@@ -76,8 +77,8 @@ function _eda_control() {
     _eda_read_mounts || return 1
     if [[ $action == on ]]; then
         for target in $targets; do
-            host=${${expected[$target]#*@}%%:*}
-            [[ $online[$host] == 1 ]] || continue
+            endpoint=$endpoints[$target]
+            [[ $online[$endpoint] == 1 ]] || continue
             if [[ -z ${mounted[$target]} ]]; then
                 pending+=("$services[$target]")
             elif [[ $mounted[$target] != "fuse.sshfs $expected[$target]" ]]; then

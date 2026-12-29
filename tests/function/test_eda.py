@@ -25,11 +25,17 @@ class EdaTests(unittest.TestCase):
                 "[Service]\nExecStart=/usr/bin/sshfs -o BatchMode=yes " + chr(92) + "\n  "
                 + source + " " + target + "\n")
 
-    def run_helper(self, action, mounts="", online=True, busy=False, before="", unit_files="", rc=0, posix=False):
+    def run_helper(self, action, mounts="", online=True, busy=False, before="", unit_files="", rc=0, posix=False,
+                   unreachable=""):
         self.assertTrue(HELPER.exists(), "missing EDA commands")
         result = subprocess.run(["zsh", "-fc", """
             exec 3>&2
-            timeout() { print -u3 probe; return "$probe_rc" }
+            timeout() {
+                print -u3 -- probe "$@"
+                [[ -n $unreachable && $6 == "$unreachable" ]] && return 1
+                return "$probe_rc"
+            }
+            unreachable=$9
             systemctl() {
                 started=yes
                 print -u2 -- "$@"
@@ -55,15 +61,48 @@ class EdaTests(unittest.TestCase):
             source "$1" || exit 1
             "$5"
         """, "test", str(HELPER), mounts,
-            str(int(not online)), str(int(busy)), action, before, unit_files, str(rc)],
+            str(int(not online)), str(int(busy)), action, before, unit_files, str(rc), unreachable],
             env={"HOME": "/home/banana", "PATH": "/usr/bin", "XDG_CONFIG_HOME": str(self.root),
                  "POSIXLY_CORRECT": "1" if posix else ""},
             executable="/usr/bin/zsh", capture_output=True, text=True, timeout=3)
         return result
 
+    def test_existing_shells_read_mount_paths_without_a_port_suffix(self):
+        unit = self.units / "sshfs-remote-eda-test-bak.service"
+        unit.write_text(unit.read_text().rstrip() + " -p 2222\n")
+        rows = subprocess.check_output(
+            ["python3", str(HELPER.with_name("sshfs_create.py")), "list"],
+            env={"PATH": "/usr/bin", "XDG_CONFIG_HOME": str(self.root)}, text=True,
+        )
+        self.assertCountEqual([line.split(maxsplit=1)[1] for line in rows.splitlines()],
+                              [line.split(maxsplit=1)[1] for line in MOUNTS.splitlines()])
+
     def test_source_has_no_side_effects(self):
         result = self.run_helper("true")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_independent_ports_share_probes_only_for_equivalent_endpoints(self):
+        for name, option in (("test-bak", "-p2222"), ("test-test_cases", "-o Port=02222"),
+                             ("test-workspaces", "-p 0022")):
+            unit = self.units / f"sshfs-remote-eda-{name}.service"
+            unit.write_text(unit.read_text().rstrip() + " " + option + "\n")
+        files = "\n".join(f"{f.name} enabled enabled" for f in self.units.glob("*.service"))
+        self.assertEqual(self.run_helper("eda-status", MOUNTS, unit_files=files).returncode, 0)
+        for action in ("eda-status", "eda-on"):
+            with self.subTest(action=action):
+                result = self.run_helper(action, MOUNTS, unit_files=files, unreachable="2222")
+                self.assertNotEqual(result.returncode, 0)
+                probes = [line for line in result.stderr.splitlines() if line.startswith("probe ")]
+                self.assertCountEqual(probes, [f"probe 4 ssh-keyscan -T 3 -p {port} 192.168.6.20"
+                                               for port in (22, 2222)])
+                self.assertIn("192.168.6.20:2222 SSH offline", result.stdout)
+                self.assertIn("192.168.6.20 SSH online", result.stdout)
+                if action == "eda-on":
+                    self.assertIn("--user start", result.stderr)
+                    self.assertIn("test-workspaces.service", result.stderr)
+                    self.assertIn("lianghuaxiao.service", result.stderr)
+                    self.assertNotIn("test-test_cases.service", result.stderr)
+                    self.assertNotIn("test-bak.service", result.stderr)
 
     def test_offline_skips_start_and_status_lists_mounts(self):
         result = self.run_helper("eda-on", online=False)
