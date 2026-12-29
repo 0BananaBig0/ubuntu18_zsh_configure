@@ -178,31 +178,44 @@ function _font_install_to() { (
     return 0
 ) }
 
-# ---------------------------------------------------------------- FantasqueSansMono (nerd-fonts)
+# ---------------------------------------------------------------- 字体安装
 
 function install_font_fantasque() {
+    _font_install FantasqueSansMono "$@"
+}
+
+function install_font_juliamono() {
+    _font_install JuliaMono "$@"
+}
+
+function _font_install() {
     emulate -L zsh
     setopt pipefail
 
-    local version="3.5.0" user_mode=0 only_regular=0
+    local font="$1" version="3.5.0" user_mode=0 only_regular=0
+    [[ $font == FantasqueSansMono || $font == JuliaMono ]] || return 1
+    shift
     while (( $# )); do
         case "$1" in
-            -u|--user) user_mode=1; shift ;;
-            --only-regular) only_regular=1; shift ;;
+            -u|--user) user_mode=1 ;;
+            --only-regular) only_regular=1 ;;
             -h|--help)
-                print -r -- "用法: install_font_fantasque [--user] [--only-regular] [版本]"
-                print -r -- "  版本默认 3.5.0（nerd-fonts release tag，函数内自动补 v 前缀）"
+                if [[ $font == FantasqueSansMono ]]; then
+                    print -r -- "用法: install_font_fantasque [--user] [--only-regular] [版本]"
+                    print -r -- "  版本默认 3.5.0（nerd-fonts release tag，函数内自动补 v 前缀）"
+                else
+                    print -r -- "用法: install_font_juliamono [--user] [--only-regular]"
+                    print -r -- "  JuliaMono 官方只发 GitHub Releases, 无 RPM"
+                    print -r -- "  --only-regular 只取 JuliaMono-Regular.ttf (3.2MB)"
+                fi
                 return 0 ;;
             -*) print -u2 -r -- "未知选项: $1"; return 1 ;;
-            *) version="${1#v}"; shift ;;
+            *)
+                [[ $font == FantasqueSansMono ]] || { print -u2 -r -- "多余参数: $1"; return 1; }
+                version="${1#v}" ;;
         esac
+        shift
     done
-
-    local font="FantasqueSansMono"
-    local repo="ryanoasis/nerd-fonts"
-    local url="https://github.com/${repo}/releases/download/v${version}/${font}.zip"
-
-    (( only_regular )) && print -r -- "注意: nerd-fonts 单字重过滤仅保留 Regular，其余丢弃"
 
     local -i FONT_USE_SUDO=0
     local dest
@@ -216,43 +229,79 @@ function install_font_fantasque() {
     local work
     work=$(mktemp -d) || { print -u2 -r -- "✘ 无法创建临时目录"; return 1; }
     {
-        print -r -- "==> 下载 ${font} v${version}"
-        print -r -- "    ${url}"
-        if ! curl -fL --retry 3 --connect-timeout 10 --progress-bar "$url" -o "${work}/${font}.zip"; then
-            print -u2 -r -- "✘ 下载失败。可手动取:"
-            print -r -- "    https://github.com/${repo}/releases/tag/v${version}"
-            return 1
-        fi
+        local archive=""
+        if [[ $font == FantasqueSansMono ]]; then
+            archive="${font}.zip"
+            local repo="ryanoasis/nerd-fonts"
+            local url="https://github.com/${repo}/releases/download/v${version}/$archive"
 
-        print -r -- "==> 解压"
-        local ex="${work}/ex"
-        mkdir -p "$ex" || return 1
-        if command -v unzip >/dev/null 2>&1; then
-            unzip -oq "${work}/${font}.zip" -d "$ex" || { print -u2 -r -- "✘ 解压失败"; return 1; }
+            (( only_regular )) && print -r -- "注意: nerd-fonts 单字重过滤仅保留 Regular，其余丢弃"
+
+            print -r -- "==> 下载 ${font} v${version}"
+            print -r -- "    ${url}"
+            if ! curl -fL --retry 3 --connect-timeout 10 --progress-bar "$url" -o "${work}/$archive"; then
+                print -u2 -r -- "✘ 下载失败。可手动取:"
+                print -r -- "    https://github.com/${repo}/releases/tag/v${version}"
+                return 1
+            fi
         else
-            python3 -m zipfile -e "${work}/${font}.zip" "$ex" \
-                || { print -u2 -r -- "✘ 解压失败（需要 unzip 或 python3）"; return 1; }
-        fi
+            local repo="cormullion/juliamono"
+            local base="https://github.com/${repo}/releases/latest/download"
 
-        # 全量解压后再筛，别在解压时过滤文件名（包内层带目录时 pattern 会静默匹配失败）
-        local -a ttfs
-        ttfs=("${ex}"/**/*.ttf(N) "${ex}"/**/*.otf(N))
-        if (( ${#ttfs} == 0 )); then
-            print -u2 -r -- "✘ 没解出任何字体文件"; return 1
+            print -r -- "==> 下载 JuliaMono (最新版)"
+            local asset
+            for asset in JuliaMono-ttf.tar.gz JuliaMono-ttf.zip; do
+                print -r -- "    尝试 ${asset}"
+                if curl -fL --retry 3 --connect-timeout 10 --progress-bar \
+                    "${base}/${asset}" -o "${work}/${asset}"; then
+                    archive="$asset"; break
+                fi
+                print -r -- "    ⚠️ 失败，换下一个"
+            done
+            if [[ -z "$archive" ]]; then
+                print -u2 -r -- "✘ 下载失败。手动地址:"
+                print -r -- "    https://github.com/${repo}/releases"
+                print -r -- "    镜像: https://mirrors.ctan.org/fonts/juliamono/"
+                return 1
+            fi
         fi
-        if (( only_regular )); then
-            ttfs=("${ex}"/**/*Regular*.ttf(N) "${ex}"/**/*Regular*.otf(N))
-            (( ${#ttfs} )) || { print -u2 -r -- "✘ 过滤 Regular 后为空"; return 1; }
-        fi
-        print -r -- "    解出 ${#ttfs} 个文件"
-
-        _font_install_to "$dest" "$font" "${ttfs[@]}" || return 1
+        _font_install_archive "$work/$archive" "$dest" "$font" "$only_regular" || return 1
     } always {
         rm -rf "$work"
     }
 }
 
-# ---------------------------------------------------------------- JuliaMono
+function _font_install_archive() {
+    local archive="$1" dest="$2" font="$3" only_regular="$4"
+    local ex="${archive:h}/ex"
+    print -r -- "==> 解压 ${archive:t}"
+    mkdir -p "$ex" || return 1
+    if [[ "$archive" == *.tar.gz ]]; then
+        tar -xzf "$archive" -C "$ex" || { print -u2 -r -- "✘ 解压失败"; return 1; }
+    elif command -v unzip >/dev/null 2>&1; then
+        unzip -oq "$archive" -d "$ex" || { print -u2 -r -- "✘ 解压失败"; return 1; }
+    else
+        python3 -m zipfile -e "$archive" "$ex" \
+            || { print -u2 -r -- "✘ 解压失败（需要 unzip 或 python3）"; return 1; }
+    fi
+
+    # 全量解压后再筛，归档文件内可能带有多层目录。
+    local -a ttfs
+    if [[ $font == FantasqueSansMono ]]; then
+        if (( only_regular )); then
+            ttfs=("${ex}"/**/*Regular*.ttf(N) "${ex}"/**/*Regular*.otf(N))
+        else
+            ttfs=("${ex}"/**/*.ttf(N) "${ex}"/**/*.otf(N))
+        fi
+    elif (( only_regular )); then
+        ttfs=("${ex}"/**/JuliaMono-Regular.ttf(N))
+    else
+        ttfs=("${ex}"/**/*.ttf(N))
+    fi
+    (( ${#ttfs} )) || { print -u2 -r -- "✘ 没解出匹配的字体文件"; return 1; }
+    print -r -- "    解出 ${#ttfs} 个文件"
+    _font_install_to "$dest" "$font" "${ttfs[@]}"
+}
 
 function _font_check_juliamono_glyphs() {
     print -r -- ""
@@ -269,88 +318,6 @@ function _font_check_juliamono_glyphs() {
             printf '    U+%s  ✘ 未提供 (候选: %s)\n' "$cp" "${fams%%$'\n'*}"
         fi
     done
-}
-
-function install_font_juliamono() {
-    emulate -L zsh
-    setopt pipefail
-
-    local user_mode=0 only_regular=0
-    while (( $# )); do
-        case "$1" in
-            -u|--user) user_mode=1; shift ;;
-            --only-regular) only_regular=1; shift ;;
-            -h|--help)
-                print -r -- "用法: install_font_juliamono [--user] [--only-regular]"
-                print -r -- "  JuliaMono 官方只发 GitHub Releases, 无 RPM"
-                print -r -- "  --only-regular 只取 JuliaMono-Regular.ttf (3.2MB)"
-                return 0 ;;
-            -*) print -u2 -r -- "未知选项: $1"; return 1 ;;
-            *) print -u2 -r -- "多余参数: $1"; return 1 ;;
-        esac
-    done
-
-    local repo="cormullion/juliamono"
-    local base="https://github.com/${repo}/releases/latest/download"
-
-    local -i FONT_USE_SUDO=0
-    local dest
-    if (( user_mode )); then
-        dest="${HOME}/.local/share/fonts/JuliaMono"
-    else
-        dest="/usr/share/fonts/JuliaMono"
-        (( EUID == 0 )) || FONT_USE_SUDO=1
-    fi
-
-    local work
-    work=$(mktemp -d) || { print -u2 -r -- "✘ 无法创建临时目录"; return 1; }
-    {
-        print -r -- "==> 下载 JuliaMono (最新版)"
-        local got="" asset
-        for asset in JuliaMono-ttf.tar.gz JuliaMono-ttf.zip; do
-            print -r -- "    尝试 ${asset}"
-            if curl -fL --retry 3 --connect-timeout 10 --progress-bar \
-                "${base}/${asset}" -o "${work}/${asset}"; then
-                got="${asset}"; break
-            fi
-            print -r -- "    ⚠️ 失败，换下一个"
-        done
-        if [[ -z "$got" ]]; then
-            print -u2 -r -- "✘ 下载失败。手动地址:"
-            print -r -- "    https://github.com/${repo}/releases"
-            print -r -- "    镜像: https://mirrors.ctan.org/fonts/juliamono/"
-            return 1
-        fi
-
-        print -r -- "==> 解压 ${got}"
-        local ex="${work}/ex"
-        mkdir -p "$ex" || return 1
-        if [[ "$got" == *.tar.gz ]]; then
-            tar -xzf "${work}/${got}" -C "$ex" || { print -u2 -r -- "✘ 解压失败"; return 1; }
-        else
-            if command -v unzip >/dev/null 2>&1; then
-                unzip -oq "${work}/${got}" -d "$ex"
-            else
-                python3 -m zipfile -e "${work}/${got}" "$ex"
-            fi
-            (( $? == 0 )) || { print -u2 -r -- "✘ 解压失败"; return 1; }
-        fi
-
-        # 全量解压后再筛，只留 .ttf（丢掉 LICENSE / README / webfonts 的 woff2）
-        local -a ttfs
-        ttfs=("${ex}"/**/*.ttf(N))
-        (( ${#ttfs} )) || { print -u2 -r -- "✘ 没解出任何 .ttf"; return 1; }
-
-        if (( only_regular )); then
-            ttfs=("${ex}"/**/JuliaMono-Regular.ttf(N))
-            (( ${#ttfs} )) || { print -u2 -r -- "✘ 过滤 Regular 后为空"; return 1; }
-        fi
-        print -r -- "    解出 ${#ttfs} 个 TTF"
-
-        _font_install_to "$dest" "JuliaMono" "${ttfs[@]}" || return 1
-    } always {
-        rm -rf "$work"
-    }
 }
 
 # ---------------------------------------------------------------- 组合 / 校验

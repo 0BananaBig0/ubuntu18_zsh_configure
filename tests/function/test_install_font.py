@@ -206,6 +206,18 @@ class FontTests(unittest.TestCase):
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
                 self.assertFalse(self.work.exists())
 
+    def test_only_fantasque_accepts_a_version(self):
+        result = self.run_zsh("install_font_juliamono --user v3.4.0")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.root / "urls").exists())
+        self.assertFalse(self.work.exists())
+
+        self.assert_success(self.run_zsh("install_font_fantasque v3.4.0 -u"))
+        self.assert_success(self.run_zsh("install_font_fantasque -u"))
+        urls = (self.root / "urls").read_text().splitlines()
+        self.assertIn("/v3.4.0/FantasqueSansMono.zip", urls[0])
+        self.assertIn("/v3.5.0/FantasqueSansMono.zip", urls[1])
+
     def test_combined_install_routes_version_only_to_fantasque(self):
         result = self.run_zsh("install_font_all --user --only-regular 3.4.0")
         self.assert_success(result)
