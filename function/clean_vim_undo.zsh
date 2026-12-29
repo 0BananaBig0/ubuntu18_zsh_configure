@@ -62,35 +62,17 @@ qa!
 VIM
 }
 
+# Standalone interactive loads also need the plugin's weekly scheduler.
+if [[ -o interactive ]] && (( ! $+functions[_run_weekly_cleanup] )); then
+    source "${${(%):-%x}:A:h}/_weekly_cleanup.zsh" || return 1
+fi
+
 function _clean_vim_undo_weekly() {
     emulate -L zsh
     [[ -o interactive ]] || return 0
     (
         [[ -r "${HOME}/.vim/vimrc" ]] || return 0
         local state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/ubuntu18_zsh_configure"
-        local stamp="${state_dir}/vim-undo-cleanup"
-        local state_file
-        for state_file in "$stamp" "$stamp.lock"; do
-            [[ ! -L "$state_file" && ( ! -e "$state_file" || -f "$state_file" ) ]] || return 0
-        done
-        # Zsh's mtime qualifier checks seven days in seconds without a subprocess.
-        local -a recent=("${stamp}"(Nms-604800))
-        (( ${#recent} )) && return 0
-        zmodload zsh/system || return 1
-        umask 077
-        command mkdir -p -- "${state_dir}" || return 1
-        : >> "${stamp}.lock" || return 1
-        local lock_fd
-        zsystem flock -t 0 -f lock_fd "${stamp}.lock" 2>/dev/null || return 0
-        # Another terminal may have finished cleanup before we acquired the lock.
-        recent=("${stamp}"(Nms-604800))
-        (( ${#recent} )) && return 0
-        clean_vim_undo || return 1
-        if [[ -e "$stamp" ]]; then
-            command touch -h -- "$stamp"
-        else
-            setopt noclobber
-            : > "$stamp"
-        fi
+        _run_weekly_cleanup "$state_dir/vim-undo-cleanup" clean_vim_undo
     ) </dev/null >/dev/null 2>&1 &!
 }

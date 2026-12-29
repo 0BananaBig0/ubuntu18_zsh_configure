@@ -56,6 +56,11 @@ function _hapi_clean_logs_here() {
     print -r -- "Deleted ${#expired} HAPI log file(s)."
 }
 
+# Standalone interactive loads also need the plugin's weekly scheduler.
+if [[ -o interactive ]] && (( ! $+functions[_run_weekly_cleanup] )); then
+    source "${${(%):-%x}:A:h}/_weekly_cleanup.zsh" || return 1
+fi
+
 function _clean_hapi_logs_weekly() {
     emulate -L zsh
     [[ -o interactive ]] || return 0
@@ -63,26 +68,6 @@ function _clean_hapi_logs_weekly() {
         local REPLY
         _hapi_enter_log_directory || return 1
         [[ -n "$REPLY" ]] || return 0
-        local stamp=./.hapi-log-cleanup lock=./.hapi-log-cleanup.lock
-        local state_file
-        for state_file in "$stamp" "$lock"; do
-            [[ ! -L "$state_file" && ( ! -e "$state_file" || -f "$state_file" ) ]] || return 0
-        done
-        local -a recent=("$stamp"(.Nms-604800))
-        (( ${#recent} )) && return 0
-        zmodload zsh/system || return 1
-        umask 077
-        : >> "$lock" || return 1
-        zsystem flock -t 0 "$lock" || return 0
-        # A different startup may have finished since our first check.
-        recent=("$stamp"(.Nms-604800))
-        (( ${#recent} )) && return 0
-        _hapi_clean_logs_here || return 1
-        if [[ -e "$stamp" ]]; then
-            command touch -h -- "$stamp"
-        else
-            setopt noclobber
-            : > "$stamp"
-        fi
+        _run_weekly_cleanup ./.hapi-log-cleanup _hapi_clean_logs_here
     ) </dev/null >/dev/null 2>&1 &!
 }
