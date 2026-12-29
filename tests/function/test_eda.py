@@ -67,6 +67,16 @@ class EdaTests(unittest.TestCase):
             executable="/usr/bin/zsh", capture_output=True, text=True, timeout=3)
         return result
 
+    def test_existing_shells_read_mount_paths_without_a_port_suffix(self):
+        unit = self.units / "sshfs-remote-eda-test-bak.service"
+        unit.write_text(unit.read_text().rstrip() + " -p 2222\n")
+        rows = subprocess.check_output(
+            ["python3", str(HELPER.with_name("sshfs_create.py")), "list"],
+            env={"PATH": "/usr/bin", "XDG_CONFIG_HOME": str(self.root)}, text=True,
+        )
+        self.assertCountEqual([line.split(maxsplit=1)[1] for line in rows.splitlines()],
+                              [line.split(maxsplit=1)[1] for line in MOUNTS.splitlines()])
+
     def test_source_has_no_side_effects(self):
         result = self.run_helper("true")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
@@ -76,9 +86,11 @@ class EdaTests(unittest.TestCase):
                              ("test-workspaces", "-p 0022")):
             unit = self.units / f"sshfs-remote-eda-{name}.service"
             unit.write_text(unit.read_text().rstrip() + " " + option + "\n")
+        files = "\n".join(f"{f.name} enabled enabled" for f in self.units.glob("*.service"))
+        self.assertEqual(self.run_helper("eda-status", MOUNTS, unit_files=files).returncode, 0)
         for action in ("eda-status", "eda-on"):
             with self.subTest(action=action):
-                result = self.run_helper(action, MOUNTS, unreachable="2222")
+                result = self.run_helper(action, MOUNTS, unit_files=files, unreachable="2222")
                 self.assertNotEqual(result.returncode, 0)
                 probes = [line for line in result.stderr.splitlines() if line.startswith("probe ")]
                 self.assertCountEqual(probes, [f"probe 4 ssh-keyscan -T 3 -p {port} 192.168.6.20"

@@ -31,7 +31,7 @@ function _eda_control() {
     local -i failed=0
     local files line state preset suffix=""
 
-    records=$(python3 "$_eda_unit_helper" list) || return 1
+    records=$(python3 "$_eda_unit_helper" list --ports) || return 1
     if [[ -z $records ]]; then
         print -u2 "No SSHFS EDA services found"
         return 1

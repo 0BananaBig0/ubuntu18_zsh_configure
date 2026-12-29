@@ -178,9 +178,13 @@ def create():
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["list"]:
+        if sys.argv[1:] in (["list"], ["list", "--ports"]):
             for path, (unit, src, port) in discover().items():
-                print(unit, src, path, port)
+                # Existing shells read the rest of the line as the mount path.
+                if sys.argv[-1] == "--ports":
+                    print(unit, src, path, port)
+                else:
+                    print(unit, src, path)
         else:
             create()
     except (OSError, ValueError) as error:
