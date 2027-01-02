@@ -95,7 +95,8 @@ on the first launch at least seven days after a successful check. Each log
 folder has its own `.hapi-log-cleanup` timestamp and lock. No cleanup runs
 when no interactive shell starts; use `clean_hapi_logs` to run it immediately.
 
-Run `update_agent_tool` to update all installed managed components, or pass
+The shell command uses `function/update_agent_tool.py` to coordinate the managers
+under `$CODEX_HOME/skills`. Run `update_agent_tool` to update all installed managed components, or pass
 one or more targets such as `update_agent_tool extensions workflows`.
 Use `update_agent_tool --help` to list targets. Review any proposed skill
 or policy changes before accepting. Restart affected clients after updating.

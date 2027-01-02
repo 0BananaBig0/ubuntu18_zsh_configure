@@ -57,7 +57,7 @@ class PluginTests(ZshTestCase):
                 env={"HOME": home, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"})
             self.assertEqual(result.returncode, 17, result.stderr)
             self.assertEqual(result.stdout.splitlines(), [
-                "-B", f"{home}/.local/.codex_home/codex/skills/manage-codex-workflows/scripts/update.py",
+                "-B", str(REPO / "function/update_agent_tool.py"),
                 "pi-reviewer",
             ])
 
@@ -66,12 +66,13 @@ class PluginTests(ZshTestCase):
             result = subprocess.run(["zsh", "-fs", "--", str(PLUGIN)], input="""
                 source "$1" || exit 1
                 python3() { print -rl -- "$@"; return 17; }
+                PLUGIN_DIR=/unrelated
                 update_agent_tool extensions workflows --agent-dir "custom agent"
             """, cwd=home, capture_output=True, text=True, timeout=5,
                 env={"HOME": home, "PATH": "/usr/bin:/bin", "XDG_CURRENT_DESKTOP": "XFCE"})
             self.assertEqual(result.returncode, 17, result.stderr)
             self.assertEqual(result.stdout.splitlines(), [
-                "-B", f"{home}/.local/.codex_home/codex/skills/manage-codex-workflows/scripts/update.py",
+                "-B", str(REPO / "function/update_agent_tool.py"),
                 "extensions", "workflows", "--agent-dir", "custom agent",
             ])
 

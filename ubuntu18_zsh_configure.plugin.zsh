@@ -57,8 +57,9 @@ export CODEBUDDY_CONFIG_DIR="${CODEBUDDY_CONFIG_DIR:-${AGENT_HOMES}/codebuddy}"
 alias install_codex='sh "$HOME/.local/bin/install_codex.sh"'
 # Replace a previous alias or function when this plugin is reloaded.
 (( $+aliases[update_agent_tool] )) && unalias update_agent_tool
+typeset -g _banana_agent_updater="${PLUGIN_DIR:A}/function/update_agent_tool.py"
 function update_agent_tool() {
-    python3 -B "$CODEX_HOME/skills/manage-codex-workflows/scripts/update.py" "$@"
+    python3 -B "$_banana_agent_updater" "$@"
 }
 export HAPI_HOME="${HAPI_HOME:-${AGENT_HOMES}/hapi}"
 export PI_HOME="${AGENT_HOMES}/pi"
