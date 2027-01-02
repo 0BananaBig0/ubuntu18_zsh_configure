@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -105,55 +104,32 @@ class AgentUpdates(unittest.TestCase):
             self.assertEqual(self.run_updates(['--agent-dir', str(agent)]), 0)
         self.assertFalse(stale)
 
-    def test_workflow_package_verification_runs_once_even_when_packages_are_skipped(self):
+    def test_workflow_and_package_update_requests_one_pi_verification(self):
         (self.ctx.codex / 'AGENTS.md').write_text(update.manage.policy_text('rigorous'))
         agent = self.root / 'pi'
         agent.mkdir()
         (agent / 'AGENTS.md').write_text(restore.BEGIN)
-        settings = {'packages': [restore.pinned_source(repo) for repo in restore.PACKAGES]}
-        events = []
-        run = restore.run
-
-        def dispatch(args):
-            if args.action == 'workflows':
-                return 0
-            if args.action == 'verify':
-                events.append('verify')
-                return failure
-            return run(args)
+        actions = []
 
         def launch(command, *, cwd, check):
             self.assertEqual(command[2], str(self.ctx.codex / 'skills/manage-pi-workflows/scripts/restore.py'))
-            if 'workflows' not in command:
+            self.assertTrue(check)
+            actions.append(command[-1])
+            if command[-1] == 'update-and-verify':
                 self.assertIsNone(cwd)
-            with patch.object(sys, 'argv', command[2:]):
-                if status := restore.main():
-                    raise subprocess.CalledProcessError(status, command)
+                if failure:
+                    raise subprocess.CalledProcessError(failure, command)
 
         self.enterContext(patch.object(update.manage.Context, 'from_env', return_value=self.ctx))
         self.enterContext(patch.object(update_agent_tool.shutil, 'which', return_value='/bin/pi'))
         self.enterContext(patch.object(update, 'sync_workflows'))
         self.enterContext(patch.object(subprocess, 'run', side_effect=launch))
-        self.enterContext(patch.object(restore, 'run', side_effect=dispatch))
-        self.enterContext(patch.object(restore, 'checkout_revision', return_value='current'))
-        self.enterContext(patch.object(restore, 'latest_release', side_effect=lambda key, pin: (pin, [])))
-        self.enterContext(patch.object(restore, 'package_plan', return_value=[]))
-        self.enterContext(patch.object(restore, 'validate_checkouts',
-                                      side_effect=lambda a, s, data, entries, *rest: (data, entries, b'', None)))
-        self.enterContext(patch.object(restore, 'publish_config', side_effect=AssertionError('unexpected write')))
-        self.enterContext(patch.object(restore, 'prune_packages', side_effect=lambda *a: events.append('prune')))
-        settings[restore.PIN_KEY] = {repo: {'version': version, 'commit': pin}
-                                     for repo, (version, pin) in restore.PACKAGES.items()}
-        settings['packages'] = restore.package_entries(settings, restore.PACKAGES, restore.PACKAGES)
-        for declared, failure in ((True, 0), (False, 0), (True, 1), (False, 1)):
-            with self.subTest(declared=declared, failure=failure), \
-                    patch.object(update.manage, 'verify', return_value=[]) as codex:
-                (agent / 'settings.json').write_text(json.dumps(settings if declared else {}))
-                events.clear()
+        for failure in (0, 1):
+            with self.subTest(failure=failure), patch.object(update.manage, 'verify', return_value=[]) as codex:
+                actions.clear()
                 result = self.run_updates(['--agent-dir', str(agent), 'workflows', 'pi-packages'])
                 self.assertEqual(result, failure)
-                prunes = len(restore.PACKAGES) if declared and not failure else 0
-                self.assertEqual(events, ['verify'] + ['prune'] * prunes)
+                self.assertEqual(actions, ['workflows', 'update-and-verify'])
                 if not failure:
                     codex.assert_called_once()
 
