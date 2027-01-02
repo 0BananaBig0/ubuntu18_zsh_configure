@@ -95,11 +95,15 @@ on the first launch at least seven days after a successful check. Each log
 folder has its own `.hapi-log-cleanup` timestamp and lock. No cleanup runs
 when no interactive shell starts; use `clean_hapi_logs` to run it immediately.
 
-The shell command uses `function/update_agent_tool.py` to coordinate the managers
-under `$CODEX_HOME/skills`. Run `update_agent_tool` to update all installed managed components, or pass
-one or more targets such as `update_agent_tool extensions workflows`.
-Use `update_agent_tool --help` to list targets. Review any proposed skill
-or policy changes before accepting. Restart affected clients after updating.
+Use `update_agent_tool` for combined updates. Its coordinator in
+`function/update_agent_tool.py` calls scoped operations in each installed
+manager under `$CODEX_HOME/skills`. Both use `manage-codex-workflows/shared`.
+
+- Run `update_agent_tool` for installed components or select targets with
+  `update_agent_tool extensions workflows`. Use `--help` for the full list.
+- Use `update_agent_tool --codex-only workflows` to skip Pi.
+- Review proposed changes before accepting. If a step fails, earlier steps
+  can remain applied. Restart affected clients after a successful update.
 
 Use `status_codex_skills` to inspect the skills checkout, including new files.
 `update_codex_skills ''` pulls an existing checkout or initializes one without
