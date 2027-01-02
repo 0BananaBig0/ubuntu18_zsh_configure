@@ -94,6 +94,7 @@ class ConfigTests(unittest.TestCase):
             ".zshrc": "shell/.zshrc",
             ".oh-my-zsh/custom/ys_modified.zsh-theme": "shell/ys_modified.zsh-theme",
             ".config/nvim/init.vim": "vim/init.vim",
+            ".config/git/ignore": "linux/git/ignore",
             ".tessent_startup": "others/.tessent_startup",
             ".config/terminator/config": "terminal_backup_Qt_6/terminator/config",
         }
@@ -101,6 +102,7 @@ class ConfigTests(unittest.TestCase):
             self.write(self.home / live, live)
         self.run_zsh('backup_linux_config "$1" && backup_terminal_config "$1" 6', self.backup)
         for live, saved in entries.items():
+            self.assertTrue((self.backup / saved).is_file(), saved)
             self.assertEqual((self.backup / saved).read_text(), live)
             (self.home / live).unlink()
         self.run_zsh('restore_linux_config "$1" && restore_terminal_config "$1" 6', self.backup)

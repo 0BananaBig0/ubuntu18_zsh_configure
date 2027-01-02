@@ -472,6 +472,7 @@ function _linux_config_files() {
         file .config/nvim/init.vim                   vim/init.vim \
         file .tessent_startup                        others/.tessent_startup \
         file .config/fontconfig/fonts.conf           linux/fonts.conf \
+        file .config/git/ignore                      linux/git/ignore \
         file .config/gtk-3.0/settings.ini            linux/gtk-3.0/settings.ini
 }
 
